@@ -1,0 +1,1095 @@
+import { Section, Intinya, Analogi, Target, Latihan, Jawaban, Cek, Quiz, Checklist } from '../../components/mdx/Blocks'
+import { CodeRunner } from '../../components/mdx/Code'
+import { MemoryLab, BroadcastLab, ShapeBugLab, BigOLab, HashLab, TestLab, AsyncLab, GitLab, GitignoreLab } from '../../components/labs/modul2'
+import { QUIZ } from './quiz'
+
+<Section id="pengantar" kicker="Pengantar" title="Dari notebook ke kode yang siap dipakai tim" short="Pengantar">
+
+Modul 1 membahas *apa* yang terjadi di dalam model. Modul ini membahas **cara menulis kode AI yang cepat, rapi, bisa dites, dan siap dipakai tim**. Inilah pembeda paling jelas antara “bisa bikin model di notebook” dan “AI engineer”.
+
+Begitu bekerja dalam tim, baik magang maupun kerja, kode kamu akan dibaca orang lain, dijalankan di server, dan dipanggil ribuan kali. Kebiasaan yang aman di notebook bisa jadi masalah besar di sana.
+
+| Kebiasaan di notebook | Kebiasaan AI engineer | Dibahas di |
+| --- | --- | --- |
+| Loop `for` untuk setiap baris data | Operasi vektor NumPy | Bagian 1 |
+| Cari data di list | Pilih struktur data sesuai kebutuhan | Bagian 2 |
+| Sel-sel kode dengan variabel global | Fungsi dan class dengan type hints | Bagian 3 |
+| `print()` untuk debugging | Logging, config, environment terisolasi | Bagian 4 |
+| “Kayaknya sudah benar” | Test otomatis dengan pytest | Bagian 5 |
+| Panggil API satu per satu | Async untuk panggilan paralel | Bagian 6 |
+| `final_v2_fix_beneran.ipynb` | Git dengan riwayat yang jelas | Bagian 7 |
+
+### Cara memakai modul ini
+
+1. Satu bagian per sesi, sekitar 30–45 menit.
+2. Ketik ulang kodenya, jangan copy-paste. Mengetik membuat polanya menempel di kepala.
+3. Angka benchmark di teks adalah hasil eksekusi sungguhan di mesin uji modul. Tombol **Jalankan** menjalankan kodenya di browser kamu, jadi angkanya akan berbeda, tapi polanya sama.
+4. Kerjakan latihan sebelum membuka jawabannya.
+
+<Target>**Target modul ini:** linear regression dari Modul 1 berubah menjadi package Python yang rapi, punya test, dan siap diunggah ke GitHub.</Target>
+
+</Section>
+
+<Section id="numpy" kicker="Bagian 1" title="Vektorisasi NumPy: kenapa loop itu lambat" short="Vektorisasi">
+
+<Intinya>Loop Python lambat karena setiap elemen diproses satu per satu dengan banyak pemeriksaan tambahan. NumPy memindahkan loop itu ke kode C yang bekerja pada memori yang tersusun rapi, sehingga hasilnya puluhan kali lebih cepat.</Intinya>
+
+### Kenapa loop Python lambat?
+
+Saat Python menjalankan `total += x * x`, ia harus mengecek tipe `x`, mencari cara mengalikan tipe itu, membuat objek angka baru, lalu menyimpannya. Semua itu diulang **untuk setiap elemen**.
+
+List Python juga tidak menyimpan angka secara langsung. Ia menyimpan alamat ke objek-objek angka yang tersebar di memori. Array NumPy sebaliknya: semua angka bertipe sama (misalnya `float64`) dan tersusun berdampingan, sehingga CPU bisa memprosesnya dalam satu loop C yang ketat, bahkan beberapa angka sekaligus (SIMD).
+
+<Analogi>Kasir yang menanyakan harga setiap barang ke gudang satu per satu, dibandingkan kasir dengan mesin scanner yang memproses satu keranjang penuh sekaligus.</Analogi>
+
+<MemoryLab />
+
+### Buktikan sendiri
+
+Di mesin uji modul, hasilnya `loop 27.0 ms | numpy 0.80 ms | 34x`. NumPy **34 kali lebih cepat** untuk satu juta angka. Untuk operasi yang lebih berat, selisihnya bisa ratusan kali. Bayangkan selisih ini dikali jutaan baris dan ratusan epoch.
+
+<CodeRunner title="benchmark.py" code={String.raw`
+import timeit
+import numpy as np
+
+n = 1_000_000
+data = list(range(n))
+arr = np.arange(n, dtype=np.float64)
+
+def loop_sum_sq():
+    total = 0
+    for x in data:
+        total += x * x
+    return total
+
+t_loop = min(timeit.repeat(loop_sum_sq, number=1, repeat=5))
+t_np = min(timeit.repeat(lambda: (arr * arr).sum(), number=1, repeat=5))
+print(f"loop {t_loop*1000:.1f} ms | numpy {t_np*1000:.2f} ms | {t_loop/t_np:.0f}x")
+`} />
+
+Python di browser (Pyodide) berjalan lewat WebAssembly, jadi kedua angkanya biasanya lebih lambat daripada di laptop, tapi NumPy tetap jauh di depan.
+
+### Pola loop yang bisa diganti
+
+| Yang ingin dilakukan | Versi loop | Versi vektor |
+| --- | --- | --- |
+| Jumlahkan kuadrat | `for x in data: total += x*x` | `(arr ** 2).sum()` |
+| Hitung yang memenuhi syarat | `if x > 1_000_000: count += 1` | `(arr > 1_000_000).sum()` |
+| Ganti nilai bersyarat | `y = 1 if x > 0 else 0` | `np.where(arr > 0, 1, 0)` |
+| Standardisasi kolom | loop per kolom | `(X - X.mean(0)) / X.std(0)` |
+
+Aturan praktis: kalau kamu menulis `for` untuk melewati elemen-elemen array, hampir pasti ada versi vektornya.
+
+### Broadcasting: operasi antar bentuk yang berbeda
+
+Kamu sudah memakainya di Modul 1 tanpa sadar: `X - mu`, dengan X berukuran (200, 2) dan mu berukuran (2,). NumPy otomatis “merentangkan” mu ke 200 baris. Fitur ini disebut **broadcasting**.
+
+Aturannya: bandingkan ukuran **dari kanan ke kiri**. Dua dimensi cocok kalau angkanya sama atau salah satunya 1. Dimensi yang tidak ada dianggap 1.
+
+| Operasi | Hasil | Keterangan |
+| --- | --- | --- |
+| (200, 2) − (2,) | (200, 2) | Standardisasi per kolom |
+| (3, 1) + (1, 4) | (3, 4) | Setiap baris dipasangkan dengan setiap kolom |
+| (200, 2) + (3,) | Error | 2 dan 3 tidak sama, dan tidak ada yang bernilai 1 |
+
+<BroadcastLab />
+
+### Bug paling berbahaya: (n, 1) lawan (n,)
+
+<CodeRunner title="bug_shape.py" code={String.raw`
+import numpy as np
+
+y      = np.array([3.0, 5.0, 7.0])          # shape (3,)
+y_pred = np.array([[2.5], [5.5], [6.0]])    # shape (3, 1)
+
+print((y_pred - y).shape)                    # (3, 3)  <- bukan (3,)!
+print(((y_pred - y) ** 2).mean())            # 5.1667  <- MSE salah
+print(((y_pred.ravel() - y) ** 2).mean())    # 0.5     <- MSE benar
+`} />
+
+Tidak ada error sama sekali. Broadcasting membuat matriks 3 × 3 (setiap prediksi dikurangi **setiap** target), dan MSE yang keluar 10 kali lebih besar dari seharusnya. Model tetap “berjalan”, hanya belajarnya salah.
+
+<ShapeBugLab />
+
+Cara mencegahnya: ratakan dengan `.ravel()` atau `.squeeze()`, dan tulis `assert y_pred.shape == y.shape` di tempat-tempat penting. PyTorch bahkan memberi peringatan khusus untuk kasus ini di `MSELoss`.
+
+<Latihan>
+
+1. Ada array `amount` berisi nominal transaksi. Tulis satu baris kode untuk menghitung jumlah transaksi di atas 1 juta.
+2. Apa hasil shape dari (32, 1, 5) + (4, 1)? Cek dengan pemeriksa broadcasting.
+3. A berisi m titik dan B berisi n titik, keduanya berdimensi d. Hitung jarak Euclidean setiap pasangan (hasil m × n) tanpa loop.
+
+<Jawaban>
+
+1. `(amount > 1_000_000).sum()`. Perbandingan menghasilkan array True/False, dan True dihitung sebagai 1.
+2. Sejajarkan dari kanan: (32, 1, 5) dengan (–, 4, 1). Hasilnya **(32, 4, 5)**.
+3. `np.sqrt(((A[:, None, :] - B[None, :, :]) ** 2).sum(axis=-1))`. Selisihnya berukuran (m, n, d), lalu dijumlahkan di sumbu terakhir menjadi (m, n). Pola ini juga dipakai KNN dan clustering.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.numpy} />
+
+</Section>
+
+<Section id="struktur" kicker="Bagian 2" title="Struktur data & Big-O: memilih alat yang tepat" short="Big-O">
+
+<Intinya>Big-O menggambarkan bagaimana waktu kerja program bertambah saat datanya membesar. Memilih struktur data yang tepat bisa mengubah proses berjam-jam menjadi hitungan detik.</Intinya>
+
+### Big-O dengan analogi sehari-hari
+
+- **O(1), konstan:** membuka loker bernomor. Mau ada 10 atau 10.000 loker, kamu langsung menuju nomornya.
+- **O(log n), logaritmik:** mencari kata di kamus. Buka di tengah, lalu buang separuh yang salah, ulangi.
+- **O(n), linear:** mencari satu nama di daftar absen yang tidak urut. Paling buruk, kamu membaca semuanya.
+- **O(n log n):** mengurutkan data dengan algoritma yang baik, seperti `sorted()` di Python.
+- **O(n²), kuadratik:** setiap tamu pesta bersalaman dengan semua tamu lain.
+
+<BigOLab />
+
+### Struktur data yang wajib dikuasai
+
+| Struktur | Kuat untuk | Lemah untuk | Contoh di AI |
+| --- | --- | --- | --- |
+| `list` | Akses per indeks O(1), tambah di belakang | Cari elemen O(n), sisip di depan O(n) | Batch data, urutan token |
+| `dict` | Cari, tambah, hapus berdasarkan key: rata-rata O(1) | Butuh memori lebih | Vocabulary tokenizer, cache hasil API |
+| `set` | Cek keanggotaan O(1), buang duplikat | Tidak berurutan | Blacklist user, deduplikasi |
+| `collections.deque` | Tambah dan buang di kedua ujung O(1) | Akses di tengah O(n) | Sliding window, riwayat chat terbatas |
+| `heapq` | Ambil k terbesar atau terkecil | Bukan untuk pencarian umum | Top-k dokumen paling mirip di RAG |
+
+### Buktikan: list lawan set
+
+Pada 1 juta elemen, satu kali `x in list` butuh sekitar 4 milidetik, sedangkan `x in set` sekitar 0,03 mikrodetik. Itu selisih lebih dari **100.000 kali**. Kalau kamu mengecek 50.000 ID user terhadap blacklist berisi 1 juta ID, versi list butuh sekitar 2–3 menit, versi set hanya beberapa milidetik.
+
+Rahasia `dict` dan `set` adalah **hashing**. Setiap key diubah menjadi angka (hash) yang langsung menunjuk ke “loker” penyimpanannya, jadi tidak perlu membaca satu per satu.
+
+<HashLab />
+
+### Big-O menjelaskan kenapa LLM mahal
+
+Mekanisme attention di Transformer (Modul 5) membandingkan setiap token dengan **semua token lain**. Kompleksitasnya O(n²) terhadap panjang konteks. Artinya, menggandakan panjang konteks membuat komputasi attention naik **4 kali**. Inilah alasan konteks panjang mahal, dan alasan banyak riset berfokus membuat attention lebih efisien.
+
+### Kode: pola yang sering dipakai
+
+<CodeRunner title="koleksi.py" code={String.raw`
+from collections import Counter, deque
+import heapq
+
+# Buang duplikat tapi pertahankan urutan
+print(list(dict.fromkeys(["b", "a", "b", "c", "a"])))   # ['b', 'a', 'c']
+
+# Hitung frekuensi kata
+print(Counter("model belajar model".split()).most_common(1))   # [('model', 2)]
+
+# Ambil 2 dokumen dengan skor kemiripan tertinggi
+skor = {"doc1": 0.82, "doc2": 0.35, "doc3": 0.91, "doc4": 0.67}
+print(heapq.nlargest(2, skor.items(), key=lambda kv: kv[1]))
+# [('doc3', 0.91), ('doc1', 0.82)]
+
+# Riwayat chat yang hanya menyimpan 3 pesan terakhir
+riwayat = deque(maxlen=3)
+for pesan in ["halo", "cek pesanan", "status?", "terima kasih"]:
+    riwayat.append(pesan)
+print(list(riwayat))   # ['cek pesanan', 'status?', 'terima kasih']
+`} />
+
+<Latihan>
+
+1. Kode berikut lambat sekali: `hasil = [u for u in user_ids if u in blacklist]`, dengan `blacklist` berupa list berisi 1 juta ID. Kenapa, dan bagaimana memperbaikinya dengan satu baris?
+2. Panjang konteks model naik dari 4.000 menjadi 16.000 token. Kira-kira berapa kali lipat biaya komputasi attention-nya? <Cek ans={16} unit="kali" />
+3. Kamu menghitung cosine similarity antara setiap pasangan dari n dokumen, masing-masing berupa vektor berdimensi d. Berapa kompleksitasnya?
+
+<Jawaban>
+
+1. Setiap `u in blacklist` adalah pencarian O(n) di list, dan diulang untuk setiap user. Ubah dulu menjadi set: `blacklist = set(blacklist)`. Setiap pengecekan menjadi O(1).
+2. Konteksnya naik 4 kali, jadi attention naik sekitar 4² = **16 kali**.
+3. Ada sekitar n² pasangan, dan setiap pasangan butuh d perkalian. Kompleksitasnya **O(n² · d)**. Inilah alasan vector database memakai indeks khusus (misalnya HNSW) supaya tidak membandingkan semuanya.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.struktur} />
+
+</Section>
+
+<Section id="kode-rapi" kicker="Bagian 3" title="Dari notebook ke kode rapi: fungsi, class, type hints" short="Kode rapi">
+
+<Intinya>Kode yang baik bisa dipakai ulang, dites, dan masih kamu pahami tiga bulan lagi. Caranya: pecah menjadi fungsi dengan satu tugas, simpan “keadaan” model di dalam class, dan beri label tipe pada setiap input dan output.</Intinya>
+
+### Fungsi: satu tugas, tanpa variabel global
+
+Kode notebook sering bergantung pada variabel yang dibuat di sel lain. Hasilnya berubah tergantung urutan sel yang dijalankan.
+
+```python
+# Sulit dites: bergantung pada X, w, b yang entah dibuat di mana
+def hitung_loss():
+    return ((X @ w + b - y) ** 2).mean()
+
+# Mudah dites: semua yang dibutuhkan masuk lewat parameter
+def mse(y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    return float(((y_true - y_pred) ** 2).mean())
+```
+
+Versi kedua bisa dites dengan angka kecil (`mse(np.array([1, 2]), np.array([1, 4]))` harus 2,0) dan bisa dipakai di proyek mana pun.
+
+### Class: ketika ada “keadaan” yang perlu diingat
+
+Model punya bobot yang dipelajari saat training lalu dipakai saat prediksi. Data dan perilaku yang saling terkait seperti ini cocok dibungkus dalam class. Ikuti konvensi scikit-learn, karena hampir semua engineer ML sudah mengenalnya:
+
+- `fit(X, y)` melatih model dan mengembalikan `self`, sehingga bisa ditulis `model.fit(X, y).predict(X_baru)`
+- `predict(X)` menghasilkan prediksi
+- atribut hasil belajar diakhiri garis bawah: `weights_`, `history_`
+
+```python
+class LinearRegressionGD:
+    def __init__(self, config: TrainConfig | None = None) -> None:
+        self.config = config or TrainConfig()
+        self.weights_: np.ndarray | None = None
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "LinearRegressionGD":
+        ...                     # training loop dari Modul 1
+        return self
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        if self.weights_ is None:
+            raise RuntimeError("Model belum di-fit. Panggil fit() dulu.")
+        return X @ self.weights_ + self.bias_
+```
+
+Versi lengkapnya ada di mini-project.
+
+### Dataclass, type hints, dan validasi input
+
+Dataclass mengumpulkan semua hyperparameter di satu tempat. `frozen=True` membuat config tidak bisa diubah setelah dibuat, jadi tidak ada lagi kasus “learning rate-nya berubah di tengah jalan”.
+
+Type hints seperti `def make_house_data(n: int = 200, seed: int = 42) -> tuple[np.ndarray, np.ndarray]` membuat orang lain langsung tahu input dan output fungsi hanya dari baris pertamanya. Editor seperti VS Code memakainya untuk autocomplete, dan **mypy** bisa menemukan bug sebelum kode dijalankan.
+
+Validasi input mencegah bug (n, 1) dari Bagian 1 di pintu masuk. Error dengan pesan jelas di baris pertama jauh lebih murah daripada model yang diam-diam belajar dari data yang salah. Jalankan, lalu coba ubah-ubah:
+
+<CodeRunner title="config_dan_validasi.py" code={String.raw`
+from dataclasses import dataclass, FrozenInstanceError
+import numpy as np
+
+@dataclass(frozen=True)
+class TrainConfig:
+    learning_rate: float = 0.1
+    epochs: int = 200
+    seed: int = 42
+
+config = TrainConfig(learning_rate=0.05)
+print(config)   # TrainConfig(learning_rate=0.05, epochs=200, seed=42)
+
+try:
+    config.learning_rate = 0.5          # coba ubah di tengah jalan
+except FrozenInstanceError as e:
+    print("ditolak:", type(e).__name__)
+
+def validate(X: np.ndarray, y: np.ndarray) -> None:
+    if y.ndim != 1 or len(y) != len(X):
+        raise ValueError(f"y harus 1 dimensi dengan panjang {len(X)}, didapat {y.shape}")
+
+X = np.zeros((200, 2))
+validate(X, np.zeros(200))              # lolos
+try:
+    validate(X, np.zeros((200, 1)))     # bug (n, 1) ditangkap
+except ValueError as e:
+    print("ValueError:", e)
+`} />
+
+<Latihan>
+
+1. Sebutkan dua masalah pada fungsi `hitung_loss()` versi pertama di atas.
+2. Buat dataclass `RAGConfig` untuk sistem RAG dengan field: ukuran chunk (default 500), overlap (default 50), jumlah dokumen yang diambil (default 4), dan nama model embedding.
+
+<Jawaban>
+
+1. (a) Bergantung pada variabel global, jadi hasilnya berubah tergantung isi notebook saat itu. (b) Tidak bisa dites atau dipakai ulang dengan data lain tanpa mengubah variabel global. Bonus: tidak ada type hints, jadi tidak jelas apa yang dikembalikan.
+2. Contoh:
+
+```python
+@dataclass(frozen=True)
+class RAGConfig:
+    embedding_model: str
+    chunk_size: int = 500
+    chunk_overlap: int = 50
+    top_k: int = 4
+```
+
+Field tanpa nilai default harus ditulis paling atas.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.kode} />
+
+</Section>
+
+<Section id="proyek-struktur" kicker="Bagian 4" title="Struktur proyek, environment, dan logging" short="Struktur proyek">
+
+<Intinya>Proyek yang baik bisa dijalankan orang lain dengan tiga perintah, tanpa bertanya “ini library-nya versi berapa?” atau “API key-nya ditaruh di mana?”.</Intinya>
+
+### Struktur folder yang umum dipakai
+
+```text
+linreg-scratch/
+├── pyproject.toml        # nama proyek, dependency, konfigurasi tools
+├── README.md             # cara install, cara pakai, hasil
+├── .gitignore
+├── src/
+│   └── linreg/           # kode utama (package)
+│       ├── __init__.py
+│       ├── config.py
+│       ├── data.py
+│       └── model.py
+├── scripts/
+│   └── train.py          # titik masuk untuk menjalankan training
+├── tests/
+│   └── test_model.py
+└── notebooks/            # eksplorasi boleh, tapi logika utama tetap di src/
+```
+
+Prinsipnya: **notebook untuk eksplorasi, `src/` untuk kode yang dipakai ulang**. Kalau satu fungsi di notebook mulai sering kamu copy-paste, itu tanda ia harus pindah ke `src/`.
+
+### Environment terisolasi
+
+Setiap proyek punya kebutuhan versi library sendiri. Jangan install semuanya ke Python global.
+
+```bash
+python -m venv .venv            # buat environment khusus proyek
+source .venv/bin/activate       # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"         # install proyek + tools development
+```
+
+`pyproject.toml` adalah pusat informasi proyek: nama, versi, dependency, dan konfigurasi pytest. Banyak tim sekarang juga memakai **uv**, pengganti pip dan venv yang jauh lebih cepat. Konsepnya sama.
+
+### Secrets: jangan pernah di dalam kode
+
+API key LLM disimpan di file `.env` (yang masuk `.gitignore`) atau di environment variable, lalu dibaca dari kode dengan `os.environ["LLM_API_KEY"]`, yang langsung error dengan jelas kalau belum di-set. API key yang ter-commit ke GitHub publik bisa ditemukan bot dalam hitungan menit dan dipakai orang lain atas tagihanmu.
+
+### Logging, bukan print
+
+| | `print()` | `logging` |
+| --- | --- | --- |
+| Waktu kejadian | Tidak ada | Otomatis tercatat |
+| Tingkat penting | Semua sama | DEBUG, INFO, WARNING, ERROR |
+| Bisa dimatikan atau diarahkan ke file | Harus menghapus kode | Cukup ubah konfigurasi |
+| Cocok untuk | Eksperimen cepat | Kode yang dijalankan di server |
+
+<CodeRunner title="logging_demo.py" code={String.raw`
+import logging, sys
+
+logging.basicConfig(level=logging.INFO, stream=sys.stdout, force=True,
+                    format="%(asctime)s | %(levelname)s | %(message)s")
+log = logging.getLogger("train")
+
+log.debug("tidak tampil, karena level minimal INFO")
+log.info("MSE awal %.1f -> akhir %.1f", 663798.8, 895.2)
+log.warning("learning rate %.2f cukup besar", 0.3)
+# Ganti level=logging.WARNING, lalu jalankan lagi: baris INFO hilang tanpa mengubah kode lain
+`} />
+
+### Reproducibility: hasil yang bisa diulang
+
+Eksperimen yang tidak bisa diulang sama saja dengan eksperimen yang tidak pernah terjadi. Tiga kebiasaan dasarnya:
+
+- **Kunci seed:** `np.random.default_rng(seed)`, dan `torch.manual_seed(seed)` kalau memakai PyTorch
+- **Catat config** setiap kali training berjalan
+- **Kunci versi library**, misalnya `numpy>=1.26`, atau simpan hasil `pip freeze` untuk eksperimen penting
+
+<Latihan>
+
+1. Temanmu menaruh API key langsung di `config.py` lalu push ke GitHub. Apa langkah pertama yang harus dilakukan?
+2. Kenapa logika utama sebaiknya tidak tinggal di notebook?
+
+<Jawaban>
+
+1. **Cabut (revoke) key itu sekarang juga** di dashboard penyedia API, lalu buat key baru. Menghapus file atau membuat commit baru tidak cukup, karena key-nya masih ada di riwayat Git. Setelah itu pindahkan key ke `.env` dan tambahkan `.env` ke `.gitignore`.
+2. Notebook sulit dites, sulit di-review lewat Git karena formatnya JSON, gampang rusak karena urutan sel, dan tidak bisa di-import dari modul lain. Kode di `src/` bisa dites, dipakai ulang, dan di-deploy.
+
+</Jawaban>
+</Latihan>
+
+</Section>
+
+<Section id="testing" kicker="Bagian 5" title="Testing dengan pytest" short="Testing">
+
+<Intinya>Test adalah bukti otomatis bahwa kode melakukan apa yang kamu kira. Di ML, test lebih penting lagi karena bug-nya **diam**: model yang salah tetap menghasilkan angka, hanya angkanya keliru.</Intinya>
+
+<Analogi>Detektor asap. Kamu tidak memasangnya karena yakin rumahmu akan terbakar, tapi karena kebakaran yang ketahuan di menit pertama jauh lebih murah daripada yang ketahuan besok pagi.</Analogi>
+
+### Apa yang dites di kode ML?
+
+| Jenis test | Pertanyaan yang dijawab | Contoh |
+| --- | --- | --- |
+| Bentuk (shape) | Apakah ukuran output benar? | `predict` pada 5 baris menghasilkan shape (5,) |
+| Jawaban yang diketahui | Apakah hasilnya sama dengan solusi pasti? | Bobot GD = hasil least squares |
+| Perilaku training | Apakah model benar-benar belajar? | Loss akhir lebih kecil dari loss awal |
+| Determinisme | Apakah hasilnya bisa diulang? | Dua kali training dengan seed sama menghasilkan prediksi identik |
+| Validasi input | Apakah input salah ditolak? | y berbentuk (n, 1) memunculkan `ValueError` |
+
+### Dasar-dasar pytest
+
+- File diawali `test_`, fungsi diawali `test_`
+- Cukup tulis `assert kondisi`
+- `pytest.approx` untuk membandingkan angka desimal dengan toleransi
+- **Fixture** untuk menyiapkan data yang dipakai banyak test
+- `pytest.raises` untuk memastikan error memang muncul
+- `@pytest.mark.parametrize` untuk menjalankan satu test dengan banyak input
+
+```python
+import numpy as np
+import pytest
+
+from linreg import LinearRegressionGD
+from linreg.data import make_house_data
+
+
+@pytest.fixture
+def data():
+    return make_house_data(n=2000, seed=0)
+
+
+def test_menemukan_bobot_asli(data):
+    X, y = data
+    model = LinearRegressionGD().fit(X, y)
+    assert model.weights_ == pytest.approx([6, 40], rel=0.05)
+
+
+def test_loss_turun(data):
+    X, y = data
+    model = LinearRegressionGD().fit(X, y)
+    assert model.history_[-1] < model.history_[0]
+
+
+@pytest.mark.parametrize("y_salah", [np.zeros((2000, 1)), np.zeros(10)])
+def test_tolak_bentuk_y_salah(data, y_salah):
+    X, _ = data
+    with pytest.raises(ValueError):
+        LinearRegressionGD().fit(X, y_salah)
+```
+
+<TestLab />
+
+### Cerita nyata dari pembuatan modul ini
+
+Versi pertama fixture di atas memakai `n=200`. Hasilnya, satu test **gagal**: bobot “kamar” yang ditemukan 36,6, padahal aturan aslinya 40.
+
+Apakah modelnya salah? Tidak. Dengan hanya 200 rumah dan noise sebesar 30 juta, data memang tidak cukup untuk menebak bobot kamar dengan tepat. Least squares pun menghasilkan angka yang sama. Solusinya adalah memperbesar data test menjadi 2.000 rumah, dan hasilnya 39,6.
+
+Pelajarannya: saat test ML gagal, **cari tahu dulu penyebabnya** sebelum melonggarkan toleransi. Kadang yang salah memang kodenya, kadang ekspektasi test-nya yang tidak realistis.
+
+### Menjalankan test
+
+Di laptop cukup `pytest -q`, dan hasilnya `8 passed in 0.08s`.
+
+<Latihan>
+
+1. Tulis test yang memastikan `predict` tidak pernah menghasilkan NaN pada data normal.
+2. Test mana di tabel atas yang akan menangkap bug (n, 1) dari Bagian 1? Cek dengan lab: nyalakan “Hapus validasi input”.
+
+<Jawaban>
+
+1. Contoh:
+
+```python
+def test_prediksi_tanpa_nan(data):
+    X, y = data
+    pred = LinearRegressionGD().fit(X, y).predict(X)
+    assert not np.isnan(pred).any()
+```
+
+2. Dua test: **validasi input** (y berbentuk (n, 1) langsung ditolak) dan **bentuk output** (shape prediksi harus (n,)). Test “jawaban yang diketahui” juga akan gagal di versi Python, karena bobot yang dipelajari dari MSE yang salah tidak akan cocok dengan least squares.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.testing} />
+
+</Section>
+
+<Section id="async" kicker="Bagian 6" title="Async/await untuk memanggil API LLM" short="Async">
+
+<Intinya>Saat memanggil API LLM, sebagian besar waktu habis untuk **menunggu** jawaban dari server. Dengan async, kamu mengirim banyak request sekaligus lalu menunggu semuanya bersamaan. Lima request yang masing-masing butuh 1 detik selesai dalam 1 detik, bukan 5 detik.</Intinya>
+
+<Analogi title="Analogi koki di dapur">Koki yang buruk merebus air lalu berdiri menatap panci sampai mendidih, baru mulai memotong sayur. Koki yang baik menaruh panci di kompor, lalu memotong sayur **sambil menunggu**. Koki itu tidak punya tangan tambahan. Ia hanya berhenti membuang waktu menunggu. Itulah async: satu pekerja yang pintar berpindah tugas setiap kali ada yang sedang menunggu.</Analogi>
+
+### Kapan pakai apa?
+
+| Pendekatan | Cocok untuk | Contoh |
+| --- | --- | --- |
+| `asyncio` | Banyak operasi yang menunggu jaringan atau disk (I/O-bound) | Ratusan panggilan API LLM, scraping, query database |
+| `threading` | I/O-bound dengan library yang tidak mendukung async | Library lama yang hanya punya fungsi biasa |
+| `multiprocessing` | Komputasi berat di CPU (CPU-bound) | Feature engineering pada jutaan baris yang tidak bisa divektorisasi |
+| Vektorisasi NumPy | Operasi angka pada array | Hampir semua hitungan matematika (Bagian 1) |
+
+Di Python standar, **GIL** (Global Interpreter Lock) membuat beberapa thread tidak bisa menjalankan kode Python secara benar-benar paralel. Karena itu, untuk pekerjaan CPU yang berat biasanya dipakai multiprocessing atau library yang berjalan di C seperti NumPy.
+
+<AsyncLab />
+
+### Kode: berurutan lawan bersamaan
+
+Di laptop, hasilnya `Berurutan : 5.01 detik` dan `Bersamaan : 1.00 detik`. Versi di bawah memakai `await main()` di baris terakhir karena Python di browser sudah punya event loop sendiri; di laptop tulis `asyncio.run(main())`.
+
+<CodeRunner title="async_demo.py" code={String.raw`
+import asyncio
+import time
+
+
+async def panggil_llm(prompt: str) -> str:
+    """Simulasi memanggil API LLM: menunggu jaringan ~1 detik."""
+    await asyncio.sleep(1.0)          # selama menunggu, event loop bebas mengerjakan yang lain
+    return f"jawaban untuk '{prompt}'"
+
+
+async def versi_berurutan(prompts):
+    hasil = []
+    for p in prompts:
+        hasil.append(await panggil_llm(p))   # tunggu satu selesai, baru lanjut
+    return hasil
+
+
+async def versi_bersamaan(prompts):
+    tugas = [panggil_llm(p) for p in prompts]
+    return await asyncio.gather(*tugas)      # jalankan semua, tunggu semuanya selesai
+
+
+async def main():
+    prompts = [f"ulasan produk {i}" for i in range(1, 6)]
+
+    t0 = time.perf_counter()
+    await versi_berurutan(prompts)
+    print(f"Berurutan : {time.perf_counter() - t0:.2f} detik")
+
+    t0 = time.perf_counter()
+    hasil = await versi_bersamaan(prompts)
+    print(f"Bersamaan : {time.perf_counter() - t0:.2f} detik")
+    print(hasil[0])
+
+
+await main()   # di laptop: asyncio.run(main())
+`} />
+
+Tiga kata kunci yang perlu diingat:
+
+- `async def` membuat **coroutine**, yaitu fungsi yang bisa “dijeda” di tengah jalan
+- `await` artinya “aku menunggu di sini, silakan kerjakan tugas lain dulu”
+- `asyncio.gather(...)` menjalankan banyak coroutine bersamaan dan mengumpulkan hasilnya sesuai urutan
+
+### Dunia nyata: rate limit dan request yang gagal
+
+Penyedia API membatasi jumlah request per menit, dan sesekali request gagal (misalnya error 429 “too many requests”). Dua alat untuk menghadapinya:
+
+- **Semaphore** membatasi berapa request yang boleh berjalan bersamaan
+- **Retry dengan exponential backoff**: kalau gagal, tunggu sebentar lalu coba lagi, dengan jeda yang makin panjang (0,5 → 1 → 2 → 4 detik) supaya server tidak makin terbebani
+
+<CodeRunner title="async_retry.py" code={String.raw`
+import asyncio
+import random
+import time
+
+batas = asyncio.Semaphore(3)          # maksimal 3 request berjalan bersamaan
+
+
+async def panggil_llm(prompt: str) -> str:
+    await asyncio.sleep(1.0)
+    if random.random() < 0.3:         # simulasi 30% request gagal (misalnya error 429)
+        raise ConnectionError("rate limit")
+    return f"jawaban untuk '{prompt}'"
+
+
+async def panggil_dengan_retry(prompt: str, maks_coba: int = 4) -> str:
+    async with batas:
+        for percobaan in range(maks_coba):
+            try:
+                return await panggil_llm(prompt)
+            except ConnectionError:
+                jeda = 0.5 * 2 ** percobaan          # 0.5, 1, 2, 4 detik
+                print(f"  {prompt}: gagal, coba lagi dalam {jeda} detik")
+                await asyncio.sleep(jeda)
+        return f"GAGAL: {prompt}"
+
+
+async def main():
+    random.seed(7)
+    prompts = [f"dokumen {i}" for i in range(1, 7)]
+    t0 = time.perf_counter()
+    hasil = await asyncio.gather(*(panggil_dengan_retry(p) for p in prompts))
+    print(f"Selesai dalam {time.perf_counter() - t0:.1f} detik")
+    for h in hasil:
+        print(" ", h)
+
+
+await main()   # di laptop: asyncio.run(main())
+`} />
+
+Semua dokumen akhirnya berhasil walaupun ada yang gagal di percobaan pertama. SDK LLM populer umumnya menyediakan client versi async, dan polanya sama dengan simulasi ini: ganti `asyncio.sleep` dengan panggilan API sungguhan.
+
+### Kesalahan yang sering terjadi
+
+- **Memakai `time.sleep()` di dalam fungsi async.** Fungsi ini memblokir seluruh event loop, sehingga semua tugas ikut berhenti. Pakai `await asyncio.sleep()`.
+- **Lupa `await`.** `panggil_llm("x")` tanpa await tidak menjalankan apa-apa, hanya membuat objek coroutine.
+- **Memakai async untuk hitungan berat.** Async tidak mempercepat komputasi CPU. Ia hanya membantu saat ada yang ditunggu.
+
+<Latihan>
+
+1. Kamu perlu memanggil API 100 kali, setiap panggilan butuh 2 detik, dengan semaphore 10. Kira-kira berapa detik totalnya? <Cek ans={20} tol={0.5} unit="detik" />
+2. Kenapa `time.sleep(1)` di dalam `async def` membuat versi “bersamaan” menjadi 5 detik lagi?
+3. Kamu perlu menghitung fitur rumit pada 10 juta baris dan prosesnya memakan CPU 100%. Apakah asyncio membantu?
+
+<Jawaban>
+
+1. Hanya 10 yang berjalan bersamaan, jadi ada 100 / 10 = 10 gelombang × 2 detik = **sekitar 20 detik**. Tanpa async, butuh 200 detik.
+2. `time.sleep` tidak mengembalikan kendali ke event loop. Selama tidur, tidak ada tugas lain yang bisa berjalan, sehingga kelima request kembali berjalan satu per satu.
+3. Tidak. Pekerjaannya CPU-bound, bukan menunggu. Coba vektorisasi dulu (Bagian 1). Kalau tidak bisa, bagi datanya dan pakai `multiprocessing`.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.async} />
+
+</Section>
+
+<Section id="git" kicker="Bagian 7" title="Git untuk proyek ML" short="Git">
+
+<Intinya>Git menyimpan riwayat setiap perubahan dan memungkinkan kerja tim tanpa saling menimpa. Untuk proyek ML ada aturan tambahan: data besar, file model, dan secrets **tidak** masuk Git.</Intinya>
+
+### Alur kerja harian
+
+```bash
+git switch -c feat/validasi-input        # buat branch baru untuk satu fitur
+# ... ubah kode, jalankan pytest ...
+git add -p                               # pilih perubahan yang mau di-commit, potong demi potong
+git commit -m "feat: tolak y berbentuk (n, 1) di fit()"
+git push -u origin feat/validasi-input   # lalu buka Pull Request di GitHub
+```
+
+Satu branch untuk satu fitur atau perbaikan. Pull Request adalah tempat rekan setim me-review kode sebelum masuk ke branch utama. Kebiasaan ini yang akan kamu temui di hari pertama bekerja dalam tim engineering.
+
+### Pesan commit yang berguna
+
+| Kurang jelas | Jelas |
+| --- | --- |
+| `update` | `feat: tambah metode score() dengan R²` |
+| `fix bug` | `fix: ratakan y_pred agar MSE tidak broadcast ke (n, n)` |
+| `asdfgh` | `test: pastikan predict tanpa NaN` |
+| `final` | `docs: tambah cara install di README` |
+
+Format `jenis: ringkasan` (feat, fix, test, docs, refactor) dikenal sebagai *Conventional Commits* dan banyak dipakai di industri.
+
+<GitLab />
+
+### .gitignore untuk proyek ML
+
+```text
+# environment & cache
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+
+# data & model: terlalu besar dan sering berubah
+data/
+models/
+*.pkl
+*.pt
+
+# secrets
+.env
+```
+
+Data dan model biasanya disimpan di cloud storage, atau dikelola dengan alat khusus seperti DVC. Kita bahas di Modul 9 (MLOps).
+
+<GitignoreLab />
+
+<Latihan>
+
+1. Kenapa file model `.pt` berukuran 500 MB sebaiknya tidak di-commit?
+2. Kamu sudah commit tiga kali di branch fitur, lalu sadar salah satu commit memuat file `.env`. Apa yang harus dilakukan?
+
+<Jawaban>
+
+1. Git menyimpan setiap versi file selamanya. Setiap kali model dilatih ulang, ukuran repository bertambah ratusan MB, sehingga clone menjadi sangat lambat. GitHub juga menolak file di atas 100 MB.
+2. Anggap key-nya sudah bocor: **revoke dan buat key baru**. Setelah itu tambahkan `.env` ke `.gitignore`, keluarkan file itu dari tracking (`git rm --cached .env`), dan kalau branch belum di-push, bersihkan riwayatnya sebelum push.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.git} />
+
+</Section>
+
+<Section id="proyek" kicker="Mini-project" title="Refactor linear regression menjadi package" short="Mini-project">
+
+<Intinya>Kode linear regression dari Modul 1 diubah menjadi package Python yang rapi: ada class dengan API mirip scikit-learn, config terpusat, logging, dan 8 test otomatis. Inilah bentuk kode yang diharapkan di tempat kerja.</Intinya>
+
+### Struktur akhir
+
+```text
+linreg-scratch/
+├── pyproject.toml
+├── src/linreg/
+│   ├── __init__.py
+│   ├── config.py
+│   ├── data.py
+│   └── model.py
+├── scripts/train.py
+└── tests/test_model.py
+```
+
+### Kode lengkap
+
+```toml
+# pyproject.toml
+[project]
+name = "linreg"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+```
+
+```python
+# src/linreg/__init__.py
+from linreg.config import TrainConfig
+from linreg.model import LinearRegressionGD
+
+__all__ = ["LinearRegressionGD", "TrainConfig"]
+```
+
+```python
+# src/linreg/config.py
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class TrainConfig:
+    """Semua hyperparameter di satu tempat, bukan tersebar di notebook."""
+    learning_rate: float = 0.1
+    epochs: int = 200
+    seed: int = 42
+```
+
+```python
+# src/linreg/data.py
+import numpy as np
+
+
+def make_house_data(n: int = 200, seed: int = 42) -> tuple[np.ndarray, np.ndarray]:
+    """Data rumah sintetis: harga (juta) = 6*luas + 40*kamar + 150 + noise."""
+    rng = np.random.default_rng(seed)
+    luas = rng.uniform(30, 150, n)
+    kamar = rng.integers(1, 5, n)
+    harga = 6 * luas + 40 * kamar + 150 + rng.normal(0, 30, n)
+    return np.column_stack([luas, kamar]), harga
+```
+
+```python
+# src/linreg/model.py
+import numpy as np
+
+from linreg.config import TrainConfig
+
+
+class LinearRegressionGD:
+    """Linear regression dengan gradient descent, API mirip scikit-learn."""
+
+    def __init__(self, config: TrainConfig | None = None) -> None:
+        self.config = config or TrainConfig()
+        self.weights_: np.ndarray | None = None
+        self.bias_: float = 0.0
+        self.history_: list[float] = []
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "LinearRegressionGD":
+        X, y = self._validate(X, y)
+        self._mu, self._sigma = X.mean(axis=0), X.std(axis=0)
+        X_std = (X - self._mu) / self._sigma
+
+        n, d = X_std.shape
+        w, b = np.zeros(d), 0.0
+        self.history_ = []
+        for _ in range(self.config.epochs):
+            error = X_std @ w + b - y
+            self.history_.append(float((error ** 2).mean()))
+            w -= self.config.learning_rate * 2 * X_std.T @ error / n
+            b -= self.config.learning_rate * 2 * error.mean()
+
+        # simpan bobot dalam skala asli supaya mudah dibaca
+        self.weights_ = w / self._sigma
+        self.bias_ = float(b - (self.weights_ * self._mu).sum())
+        return self
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        if self.weights_ is None:
+            raise RuntimeError("Model belum di-fit. Panggil fit() dulu.")
+        X = np.asarray(X, dtype=float)
+        return X @ self.weights_ + self.bias_
+
+    @staticmethod
+    def _validate(X: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        X, y = np.asarray(X, dtype=float), np.asarray(y, dtype=float)
+        if X.ndim != 2:
+            raise ValueError(f"X harus 2 dimensi (n, d), didapat {X.shape}")
+        if y.ndim != 1 or len(y) != len(X):
+            raise ValueError(f"y harus 1 dimensi dengan panjang {len(X)}, didapat {y.shape}")
+        if np.isnan(X).any() or np.isnan(y).any():
+            raise ValueError("Data mengandung NaN")
+        return X, y
+```
+
+```python
+# scripts/train.py
+import logging
+
+from linreg import LinearRegressionGD, TrainConfig
+from linreg.data import make_house_data
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+log = logging.getLogger("train")
+
+
+def main() -> None:
+    config = TrainConfig(learning_rate=0.1, epochs=200)
+    X, y = make_house_data(n=200, seed=config.seed)
+    log.info("Data: X=%s, y=%s", X.shape, y.shape)
+
+    model = LinearRegressionGD(config).fit(X, y)
+    log.info("MSE awal %.1f -> akhir %.1f", model.history_[0], model.history_[-1])
+    log.info("Bobot: luas=%.2f, kamar=%.2f, bias=%.2f", *model.weights_, model.bias_)
+    log.info("Prediksi rumah 50 m2, 3 kamar: %.0f juta", model.predict([[50, 3]])[0])
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```python
+# tests/test_model.py
+import numpy as np
+import pytest
+
+from linreg import LinearRegressionGD, TrainConfig
+from linreg.data import make_house_data
+
+
+@pytest.fixture
+def data():
+    return make_house_data(n=2000, seed=0)
+
+
+def test_menemukan_bobot_asli(data):
+    X, y = data
+    model = LinearRegressionGD().fit(X, y)
+    assert model.weights_ == pytest.approx([6, 40], rel=0.05)
+
+
+def test_sama_dengan_least_squares(data):
+    X, y = data
+    model = LinearRegressionGD().fit(X, y)
+    X_b = np.column_stack([X, np.ones(len(X))])
+    sol, *_ = np.linalg.lstsq(X_b, y, rcond=None)
+    assert model.weights_ == pytest.approx(sol[:2], rel=1e-3)
+    assert model.bias_ == pytest.approx(sol[2], rel=1e-3)
+
+
+def test_loss_turun(data):
+    X, y = data
+    model = LinearRegressionGD().fit(X, y)
+    assert model.history_[-1] < model.history_[0]
+
+
+def test_bentuk_output_prediksi(data):
+    X, y = data
+    pred = LinearRegressionGD().fit(X, y).predict(X[:5])
+    assert pred.shape == (5,)
+
+
+def test_hasil_bisa_diulang(data):
+    X, y = data
+    a = LinearRegressionGD(TrainConfig(seed=1)).fit(X, y).predict(X)
+    b = LinearRegressionGD(TrainConfig(seed=1)).fit(X, y).predict(X)
+    np.testing.assert_allclose(a, b)
+
+
+def test_predict_sebelum_fit_error():
+    with pytest.raises(RuntimeError):
+        LinearRegressionGD().predict([[50, 3]])
+
+
+@pytest.mark.parametrize("y_salah", [np.zeros((2000, 1)), np.zeros(10)])
+def test_tolak_bentuk_y_salah(data, y_salah):
+    X, _ = data
+    with pytest.raises(ValueError):
+        LinearRegressionGD().fit(X, y_salah)
+```
+
+### Menjalankan proyek
+
+```bash
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+pytest -v
+python scripts/train.py
+```
+
+Di mesin uji modul, kedelapan test lulus (`8 passed in 0.08s`) dan `train.py` mencatat: MSE awal 663798.8 → akhir 895.2, bobot luas 5.96, kamar 40.49, bias 153.47, dan prediksi rumah 50 m², 3 kamar: 573 juta. Hasilnya sama persis dengan Modul 1. Logikanya tidak berubah, hanya bentuknya yang jauh lebih profesional.
+
+### Coba di browser tanpa install
+
+Versi ringkas berikut menggabungkan model dan test dalam satu file, dengan runner test sederhana pengganti pytest. Hapus baris validasi di `fit()` lalu jalankan lagi untuk melihat test yang merah.
+
+<CodeRunner title="linreg_mini_test.py" code={String.raw`
+import numpy as np
+
+
+class LinearRegressionGD:
+    def __init__(self, learning_rate=0.1, epochs=200):
+        self.lr, self.epochs = learning_rate, epochs
+        self.weights_ = None
+
+    def fit(self, X, y):
+        X, y = np.asarray(X, float), np.asarray(y, float)
+        if y.ndim != 1 or len(y) != len(X):                       # <- validasi
+            raise ValueError(f"y harus 1 dimensi, didapat {y.shape}")
+        mu, sigma = X.mean(0), X.std(0)
+        Z = (X - mu) / sigma
+        w, b, n = np.zeros(X.shape[1]), 0.0, len(X)
+        self.history_ = []
+        for _ in range(self.epochs):
+            err = Z @ w + b - y
+            self.history_.append(float((err ** 2).mean()))
+            w -= self.lr * 2 * Z.T @ err / n
+            b -= self.lr * 2 * err.mean()
+        self.weights_ = w / sigma
+        self.bias_ = float(b - (self.weights_ * mu).sum())
+        return self
+
+    def predict(self, X):
+        if self.weights_ is None:
+            raise RuntimeError("Model belum di-fit")
+        return np.asarray(X, float) @ self.weights_ + self.bias_
+
+
+rng = np.random.default_rng(0)
+luas, kamar = rng.uniform(30, 150, 2000), rng.integers(1, 5, 2000)
+X = np.column_stack([luas, kamar])
+y = 6 * luas + 40 * kamar + 150 + rng.normal(0, 30, 2000)
+
+
+def test_menemukan_bobot_asli():
+    w = LinearRegressionGD().fit(X, y).weights_
+    assert np.allclose(w, [6, 40], rtol=0.05), w
+
+def test_loss_turun():
+    h = LinearRegressionGD().fit(X, y).history_
+    assert h[-1] < h[0]
+
+def test_bentuk_output():
+    assert LinearRegressionGD().fit(X, y).predict(X[:5]).shape == (5,)
+
+def test_tolak_y_n_1():
+    try:
+        LinearRegressionGD().fit(X, y.reshape(-1, 1))
+    except ValueError:
+        return
+    raise AssertionError("y berbentuk (n, 1) tidak ditolak")
+
+
+lulus = 0
+for name, fn in list(globals().items()):
+    if name.startswith("test_"):
+        try:
+            fn(); lulus += 1; print(f"PASSED  {name}")
+        except Exception as e:
+            print(f"FAILED  {name}: {type(e).__name__} {e}")
+print(f"\n{lulus} passed")
+`} />
+
+### Bedanya dengan versi Modul 1
+
+- **Bisa di-import:** `from linreg import LinearRegressionGD` dari proyek mana pun
+- **Gagal dengan jelas:** input salah langsung ditolak dengan pesan yang menjelaskan masalahnya
+- **Terbukti benar:** 8 test berjalan dalam kurang dari sedetik setiap kali kode diubah
+- **Bisa diulang:** semua hyperparameter ada di `TrainConfig` dan tercatat di log
+
+<Latihan title="Tantangan (pilih minimal dua)">
+
+1. Tambahkan metode `score(X, y)` yang menghitung R², beserta test-nya.
+2. Tambahkan opsi `batch_size` di `TrainConfig` untuk mini-batch gradient descent.
+3. Ganti nilai config di `train.py` dengan argumen command line memakai `argparse`.
+4. Jalankan `mypy src/` dan perbaiki semua peringatan tipe yang muncul.
+5. Buat GitHub Actions yang menjalankan `pytest` otomatis setiap kali push.
+
+Unggah ke GitHub dengan README yang menjelaskan cara install, cara menjalankan test, dan hasilnya. Repository yang punya test dan CI langsung terlihat berbeda di mata recruiter.
+
+</Latihan>
+
+</Section>
+
+<Section id="ringkasan" kicker="Penutup" title="Ringkasan, kesalahan umum, dan cek pemahaman" short="Ringkasan">
+
+<Intinya>Kode AI yang baik itu cepat karena divektorisasi dan memakai struktur data yang tepat, rapi karena tersusun dalam fungsi dan class bertipe, dan bisa dipercaya karena dites, dicatat, dan dilacak dengan Git.</Intinya>
+
+### Satu tabel untuk diingat
+
+| Konsep | Satu kalimat | Akan muncul lagi di |
+| --- | --- | --- |
+| Vektorisasi | Pindahkan loop ke NumPy | Semua modul |
+| Broadcasting | Bandingkan ukuran dari kanan; cocok kalau sama atau 1 | Neural network (Modul 4), attention (Modul 5) |
+| Big-O | Cara waktu tumbuh saat data membesar | Attention O(n²) (Modul 5), vector search (Modul 6) |
+| dict dan set | Pencarian O(1) lewat hashing | Tokenizer, cache, deduplikasi |
+| Class bergaya scikit-learn | `fit` mengembalikan self, atribut hasil belajar diakhiri garis bawah | Modul 3 dan 4 |
+| Dataclass config | Semua hyperparameter di satu tempat | Eksperimen di semua modul |
+| pytest | Bukti otomatis bahwa kode benar | Mini-project setiap modul |
+| asyncio | Jangan buang waktu menunggu I/O | LLM engineering (Modul 6), agents (Modul 7) |
+| Git dan .gitignore | Riwayat jelas, tanpa data besar dan secrets | MLOps (Modul 9) |
+
+### Kesalahan umum
+
+- **Loop Python untuk operasi array.** Gejalanya: training atau preprocessing lambat sekali.
+- **Shape (n, 1) bertemu (n,).** Gejalanya: loss aneh tanpa error. Selalu cek `.shape`.
+- **Mencari di list berukuran besar.** Gejalanya: kode melambat drastis saat data bertambah. Pakai set atau dict.
+- **`time.sleep` atau lupa `await` di kode async.** Gejalanya: versi async tidak lebih cepat.
+- **API key di dalam kode.** Akibatnya: kebocoran dan tagihan tak terduga.
+
+### Cek pemahaman (gaya pertanyaan interview)
+
+<Latihan title="Pertanyaan">
+
+1. Kenapa operasi NumPy jauh lebih cepat daripada loop Python?
+2. Apa yang terjadi kalau array berukuran (n, 1) dikurangi array berukuran (n,)?
+3. Kenapa mengecek keanggotaan di set lebih cepat daripada di list?
+4. Kapan kamu memakai asyncio, dan kapan multiprocessing?
+5. Apa saja yang kamu tes dari sebuah model ML sederhana?
+
+<Jawaban>
+
+1. NumPy menyimpan angka bertipe sama secara berdampingan di memori dan memprosesnya dalam loop C yang sudah dikompilasi, kadang beberapa angka sekaligus (SIMD). Loop Python harus mengecek tipe dan membuat objek baru untuk setiap elemen.
+2. Broadcasting menghasilkan matriks (n, n) tanpa error. Kalau terjadi di perhitungan loss, nilainya salah diam-diam. Cegah dengan `.ravel()` dan assert shape.
+3. Set memakai hash table: key diubah menjadi hash yang langsung menunjuk ke lokasi penyimpanan, jadi rata-rata O(1). List harus diperiksa satu per satu, O(n).
+4. asyncio untuk pekerjaan yang banyak menunggu (I/O-bound), seperti panggilan API atau query database. multiprocessing untuk hitungan berat di CPU yang tidak bisa divektorisasi, karena GIL membatasi thread.
+5. Shape output, kecocokan dengan solusi yang diketahui, loss yang menurun, hasil yang bisa diulang dengan seed yang sama, penolakan input yang salah, dan tidak adanya NaN di output.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.akhir} />
+
+### Sebelum lanjut ke Modul 3
+
+<Checklist items={[
+  'Aku bisa mengganti loop sederhana dengan operasi NumPy',
+  'Aku bisa memprediksi hasil shape dari broadcasting',
+  'Aku tahu kapan memakai list, dict, set, deque, dan heapq',
+  'Aku bisa menulis class model dengan fit dan predict',
+  'Aku bisa menulis test dengan fixture, approx, dan raises',
+  'Aku bisa menjalankan banyak coroutine bersamaan dengan asyncio.gather',
+  'Package linreg-scratch sudah lolos semua test dan ada di GitHub',
+]} />
+
+**Selanjutnya, Modul 3 — Machine Learning Klasik Mendalam:** bias–variance, regularisasi, metrik evaluasi yang tepat untuk data tidak seimbang, dan cara kerja XGBoost dari dalam.
+
+</Section>

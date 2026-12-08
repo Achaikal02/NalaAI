@@ -1,0 +1,876 @@
+import { Section, Intinya, Analogi, Target, Latihan, Jawaban, Cek, Quiz, Checklist } from '../../components/mdx/Blocks'
+import { CodeRunner } from '../../components/mdx/Code'
+import { BiasVarianceLab, RegularizationLab, KFoldLab, LeakageLab, ThresholdLab, GiniLab, TreeGrowLab, BoostingLab, XgbLeafLab, ShapLab } from '../../components/labs/modul3'
+import { QUIZ } from './quiz'
+
+<Section id="pengantar" kicker="Pengantar" title="Membongkar kenapa model klasik bekerja" short="Pengantar">
+
+XGBoost dan metrik seperti akurasi atau AUC mudah dipakai lewat satu baris kode. Modul ini membongkar **kenapa** semua itu bekerja: kenapa model bisa terlalu pintar di data latih tapi bodoh di data baru, kenapa akurasi 99% bisa tidak berarti apa-apa, dan apa yang sebenarnya dilakukan XGBoost di setiap pohonnya.
+
+Pertanyaan-pertanyaan di modul ini adalah yang paling sering muncul di interview ML engineer. Jawaban yang memuaskan selalu menunjukkan pemahaman mekanisme, bukan hafalan nama fungsi.
+
+| Pertanyaan | Dibahas di |
+| --- | --- |
+| Kenapa model bagus di data latih tapi buruk di data baru? | Bagian 1 |
+| Bagaimana mencegah model “menghafal”? | Bagian 2 |
+| Bagaimana tahu skor evaluasi kita jujur? | Bagian 3 |
+| Metrik apa yang dipakai untuk fraud atau churn? | Bagian 4 |
+| Bagaimana pohon keputusan memilih pertanyaan? | Bagian 5 |
+| Apa yang membuat XGBoost begitu kuat? | Bagian 6 |
+| Bagaimana menangani data tidak seimbang dan menjelaskan prediksi? | Bagian 7 |
+
+### Istilah dasar yang dipakai di modul ini
+
+Kalau ini pertama kalinya kamu belajar machine learning, baca tabel ini dulu. Semua istilahnya akan dibahas lebih dalam di bagian-bagian berikutnya.
+
+| Istilah | Arti singkat |
+| --- | --- |
+| Fitur dan label | Fitur adalah informasi yang diberikan ke model (luas rumah, nominal transaksi). Label adalah jawaban yang ingin ditebak (harga, fraud atau bukan). |
+| Supervised learning | Model belajar dari contoh yang sudah ada labelnya. Semua model di modul ini termasuk jenis ini. |
+| Regresi dan klasifikasi | Regresi menebak angka (harga rumah). Klasifikasi menebak kelas (fraud atau normal, churn atau bertahan). |
+| Data latih, validasi, uji | Data latih untuk melatih model, data validasi untuk memilih pengaturan terbaik, data uji untuk penilaian akhir yang jujur (Bagian 3). |
+| `fit` dan `predict` | Pola scikit-learn: `model.fit(X, y)` melatih model, `model.predict(X_baru)` membuat tebakan. Kamu sudah membuat versi sendiri di Modul 2. |
+| Hyperparameter | Pengaturan yang dipilih manusia sebelum training, misalnya kedalaman pohon atau kekuatan regularisasi. |
+| AUC | Skor 0,5 sampai 1 tentang seberapa baik model mengurutkan kasus positif di atas kasus negatif. 0,5 sama dengan menebak acak (Bagian 4). |
+| XGBoost | Library gradient boosting yang paling populer untuk data tabel (Bagian 6). |
+
+### Cara memakai modul ini
+
+1. Satu bagian per sesi, sekitar 45 menit. Bagian 6 mungkin butuh dua sesi.
+2. Semua eksperimen di teks dijalankan sungguhan, dan angkanya hasil eksekusi. Lab menghitung ulang di browser dengan data yang dibuat ulang, jadi angkanya sedikit berbeda, tapi polanya sama.
+3. Kode yang memakai scikit-learn bisa dijalankan di browser; pemuatan pertama scikit-learn butuh waktu lebih lama (sekitar 20–40 detik).
+4. Kerjakan latihan sebelum membuka jawaban.
+
+<Target>**Target modul ini:** kamu bisa menjelaskan cara kerja gradient boosting di papan tulis, memilih metrik dan threshold sesuai kebutuhan bisnis, dan sudah menulis gradient boosting sendiri yang hasilnya setara scikit-learn.</Target>
+
+</Section>
+
+<Section id="bias-variance" kicker="Bagian 1" title="Bias, variance, dan overfitting" short="Bias–variance">
+
+<Intinya>Model yang terlalu sederhana gagal menangkap pola (underfit, bias tinggi). Model yang terlalu rumit ikut menghafal noise (overfit, variance tinggi). Tujuan kita adalah titik di tengah, dan titik itu hanya bisa ditemukan dengan data yang **tidak** dipakai untuk melatih.</Intinya>
+
+### Analogi: tiga cara belajar untuk ujian
+
+- **Underfit:** mahasiswa yang hanya membaca judul bab. Nilai latihan jelek, nilai ujian juga jelek.
+- **Overfit:** mahasiswa yang menghafal kunci jawaban latihan soal kata per kata. Nilai latihan sempurna, tapi begitu soal ujian sedikit berbeda, ia bingung.
+- **Pas:** mahasiswa yang memahami konsepnya. Nilai latihan bagus, nilai ujian juga bagus.
+
+Data latih adalah soal latihan, dan data validasi adalah ujian.
+
+### Eksperimen: polinomial makin rumit
+
+Kita ambil 20 titik dari kurva sinus, ditambah noise dengan standar deviasi 0,25. Lalu kita latih polinomial berderajat 1 sampai 12, dan uji pada 1.000 titik baru.
+
+<BiasVarianceLab />
+
+Hasil eksperimen modul (kode di bawah):
+
+- **Derajat 1–2:** garis lurus tidak bisa mengikuti gelombang sinus. Error latih dan validasi sama-sama tinggi (sekitar 0,26). Ini underfit.
+- **Derajat 3:** error validasi terendah, 0,071, sangat dekat dengan batas noise 0,0625. Model menangkap pola tanpa menghafal noise.
+- **Derajat 9–12:** error latih terus turun sampai 0,033, **di bawah** batas noise. Artinya model mulai menghafal noise acak. Akibatnya error validasi meledak sampai 1.021.
+
+<CodeRunner title="bias_variance.py" code={String.raw`
+import numpy as np
+from numpy.polynomial import Polynomial
+
+rng = np.random.default_rng(2)
+
+def make(n):
+    x = rng.uniform(0, 1, n)
+    y = np.sin(2 * np.pi * x) + rng.normal(0, 0.25, n)   # pola asli + noise
+    return x, y
+
+x_tr, y_tr = make(20)      # data latih kecil
+x_va, y_va = make(1000)    # data validasi
+
+for d in range(1, 13):
+    p = Polynomial.fit(x_tr, y_tr, deg=d)
+    mse_tr = np.mean((p(x_tr) - y_tr) ** 2)
+    mse_va = np.mean((p(x_va) - y_va) ** 2)
+    print(f"derajat {d:2d} | MSE latih {mse_tr:.3f} | MSE validasi {mse_va:.3f}")
+`} />
+
+### Kenapa disebut bias dan variance?
+
+Error model di data baru bisa dipecah menjadi tiga bagian:
+
+$$
+\text{Error} = \text{Bias}^2 + \text{Variance} + \text{Noise}
+$$
+
+- **Bias:** seberapa jauh tebakan model *rata-rata* dari kebenaran. Model yang terlalu sederhana selalu meleset ke arah yang sama.
+- **Variance:** seberapa besar model berubah kalau data latihnya diganti sedikit. Model yang terlalu rumit menghasilkan kurva yang sangat berbeda untuk setiap sampel data. Nyalakan “8 sampel lain” di lab untuk melihatnya.
+- **Noise:** ketidakpastian di data itu sendiri. Tidak ada model yang bisa menghilangkannya. Ini batas 0,0625 di grafik.
+
+Menambah kompleksitas menurunkan bias tapi menaikkan variance. Itulah *trade-off* bias–variance.
+
+### Cara mendiagnosis di dunia nyata
+
+| Gejala | Diagnosis | Yang bisa dicoba |
+| --- | --- | --- |
+| Error latih tinggi, error validasi juga tinggi | Underfit | Model lebih kompleks, fitur lebih baik, training lebih lama |
+| Error latih rendah, error validasi jauh lebih tinggi | Overfit | Data lebih banyak, regularisasi (Bagian 2), model lebih sederhana, early stopping |
+| Keduanya rendah dan berdekatan | Pas | Simpan, dokumentasikan, lanjut |
+
+Untuk XGBoost, gejala overfit biasanya terlihat saat skor latih mendekati sempurna tapi skor validasi stagnan atau turun seiring bertambahnya jumlah pohon.
+
+<Latihan>
+
+1. Model churn kamu punya AUC latih 0,99 dan AUC validasi 0,71. Apa diagnosisnya, dan sebutkan dua hal yang akan kamu coba.
+2. Kenapa error latih di bawah batas noise adalah tanda bahaya?
+3. Kalau data latih ditambah dari 20 menjadi 200 titik, apa yang terjadi pada polinomial derajat 9? Tebak dulu, lalu cek dengan lab.
+
+<Jawaban>
+
+1. Overfit, karena selisih latih dan validasi sangat besar. Coba regularisasi atau batasi kompleksitas (misalnya `max_depth` lebih kecil, `min_child_weight` lebih besar), pakai early stopping, tambah data, atau buang fitur yang berpotensi bocor (Bagian 3).
+2. Noise itu acak dan tidak bisa diprediksi. Kalau model “berhasil” menebaknya di data latih, artinya ia menghafal titik-titik spesifik, bukan memahami pola. Hafalan itu tidak berlaku di data baru.
+3. Variance turun drastis. Dengan banyak titik, polinomial derajat 9 tidak punya cukup kebebasan untuk menghafal setiap titik, sehingga error validasinya mendekati batas noise. Lebih banyak data adalah obat overfit yang paling ampuh.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.bv} />
+
+</Section>
+
+<Section id="regularisasi" kicker="Bagian 2" title="Regularisasi: menghukum model yang terlalu rumit" short="Regularisasi">
+
+<Intinya>Regularisasi menambahkan “denda” ke loss untuk bobot yang besar. Model dipaksa memilih: mengecilkan error, atau mengecilkan bobot. Hasilnya model yang lebih sederhana dan lebih tahan terhadap data baru.</Intinya>
+
+### Rumusnya: loss biasa ditambah denda
+
+Ingat norma L1 dan L2 dari Modul 1? Di sinilah keduanya dipakai.
+
+$$
+\text{Ridge (L2)}: \quad L = \text{MSE} + \alpha \sum_j w_j^2
+\qquad\qquad
+\text{Lasso (L1)}: \quad L = \text{MSE} + \alpha \sum_j |w_j|
+$$
+
+α (alpha) mengatur seberapa keras dendanya. α = 0 berarti regresi biasa. α yang sangat besar membuat semua bobot mendekati nol (underfit).
+
+<Analogi title="Analogi anggaran yang dibatasi">Setiap fitur meminta “anggaran” berupa bobot. **Ridge** seperti memotong anggaran semua divisi secara proporsional: semua tetap dapat, tapi lebih kecil. **Lasso** seperti direktur yang tegas: divisi yang kontribusinya kecil langsung dihapus anggarannya menjadi nol.</Analogi>
+
+### Eksperimen: 10 fitur, hanya 3 yang berguna
+
+Kita buat 40 data dengan 10 fitur. Aturan aslinya hanya memakai 3 fitur pertama (bobot 3, −2, dan 1,5), sedangkan 7 sisanya noise murni.
+
+| Model | MSE cross-validation | Bobot 3 fitur berguna | Bobot 7 fitur noise |
+| --- | ---: | --- | --- |
+| Linear biasa | 2,10 | 2,67 / −1,94 / 1,00 | antara −0,18 dan 0,15 |
+| Ridge, α = 2 | 1,99 | 2,54 / −1,88 / 0,96 | antara −0,14 dan 0,14 (mengecil) |
+| Lasso, α = 0,2 | **1,19** | 2,51 / −1,76 / 0,81 | **semuanya 0** |
+
+Lasso berhasil “menemukan” bahwa hanya 3 fitur yang penting dan membuang 7 sisanya. Error-nya turun hampir separuh. Ridge mengecilkan semua bobot tapi tidak membuang satu pun.
+
+<RegularizationLab />
+
+<CodeRunner title="regularisasi.py" code={String.raw`
+import numpy as np
+from sklearn.linear_model import LinearRegression, Ridge, Lasso
+from sklearn.model_selection import cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+rng = np.random.default_rng(1)
+X = rng.normal(size=(40, 10))
+w_asli = np.array([3, -2, 1.5, 0, 0, 0, 0, 0, 0, 0])      # hanya 3 fitur yang berguna
+y = X @ w_asli + rng.normal(0, 1.0, 40)
+
+for nama, m in {"Linear biasa": LinearRegression(),
+                "Ridge (L2)": Ridge(alpha=2.0),
+                "Lasso (L1)": Lasso(alpha=0.2)}.items():
+    pipe = make_pipeline(StandardScaler(), m)
+    skor = -cross_val_score(pipe, X, y, cv=5, scoring="neg_mean_squared_error").mean()
+    print(nama, round(skor, 2), pipe.fit(X, y)[-1].coef_.round(2))
+`} />
+
+### Memilih α: selalu dengan cross-validation
+
+α adalah *hyperparameter*: nilainya tidak dipelajari dari data, tapi dipilih oleh kita. Pada eksperimen yang sama, Ridge dengan α = 30 justru menghasilkan MSE 5,30, jauh lebih buruk daripada tanpa regularisasi. Denda yang terlalu keras membuat model underfit.
+
+Jadi jangan menebak α. Coba beberapa nilai dengan cross-validation, misalnya memakai `RidgeCV` atau `LassoCV`, lalu pilih yang skornya terbaik.
+
+### Kapan pakai yang mana?
+
+| Situasi | Pilihan |
+| --- | --- |
+| Banyak fitur, curiga sebagian besar tidak berguna | Lasso, sekaligus sebagai seleksi fitur |
+| Fitur saling berkorelasi tinggi | Ridge, karena lebih stabil |
+| Ingin keduanya | **Elastic Net**, gabungan L1 dan L2 |
+
+Regularisasi tidak hanya ada di regresi linear. XGBoost punya `reg_lambda` (L2) dan `reg_alpha` (L1) pada bobot daun. Neural network memakai *weight decay* (L2) dan dropout. Idenya selalu sama: menghukum kerumitan.
+
+### Kenapa harus di-scaling dulu?
+
+Denda dihitung dari besarnya bobot. Fitur “gaji dalam rupiah” butuh bobot sangat kecil, sedangkan fitur “jumlah anak” butuh bobot besar, padahal pentingnya bisa sama. Tanpa standardisasi, denda menjadi tidak adil. Itu sebabnya `StandardScaler` dipasang di pipeline sebelum Ridge dan Lasso.
+
+<Latihan>
+
+1. Kamu punya 500 fitur hasil one-hot encoding dan curiga hanya puluhan yang berguna. Regularisasi apa yang kamu coba pertama?
+2. Apa yang terjadi pada bobot Lasso kalau α dinaikkan terus? Cek di lab.
+3. Kenapa regularisasi termasuk obat overfit, bukan underfit?
+
+<Jawaban>
+
+1. Lasso (atau Elastic Net), karena bisa membuat bobot fitur yang tidak berguna menjadi tepat nol. Pilih α dengan `LassoCV`.
+2. Semakin banyak bobot menjadi nol, sampai akhirnya semua nol dan model hanya menebak rata-rata. Itu underfit.
+3. Regularisasi membatasi kebebasan model, sehingga variance turun dengan bayaran bias sedikit naik. Untuk model yang sudah underfit, membatasinya lagi hanya memperburuk keadaan.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.reg} />
+
+</Section>
+
+<Section id="validasi" kicker="Bagian 3" title="Validasi yang jujur: split, cross-validation, dan data leakage" short="Validasi & leakage">
+
+<Intinya>Skor evaluasi hanya berarti kalau data uji benar-benar “belum pernah dilihat” model, termasuk secara tidak langsung. Kebocoran informasi sekecil apa pun bisa membuat model yang tidak berguna terlihat hebat.</Intinya>
+
+### Tiga jenis data
+
+| Bagian | Fungsi | Analogi |
+| --- | --- | --- |
+| Data latih | Melatih bobot model | Soal latihan |
+| Data validasi | Memilih hyperparameter dan model | Try out |
+| Data uji (test) | Satu kali penilaian akhir | Ujian nasional |
+
+Aturan emasnya: **data uji hanya disentuh sekali, di akhir**. Kalau kamu mengubah model berkali-kali berdasarkan skor test, test itu diam-diam berubah fungsi menjadi data validasi, dan skornya jadi terlalu optimistis.
+
+### Cross-validation: memakai data lebih efisien
+
+Dengan data sedikit, menyisihkan 20% untuk validasi terasa sayang, dan hasilnya bisa kebetulan bagus atau buruk tergantung pembagiannya. K-fold cross-validation mengatasi keduanya: data dibagi menjadi k bagian, dan setiap bagian bergiliran menjadi data validasi. Variasi yang perlu dikenal:
+
+- **Stratified K-Fold:** proporsi kelas di setiap fold sama dengan data aslinya. Wajib untuk data tidak seimbang. Tanpa ini, satu fold bisa tidak punya sampel fraud sama sekali.
+- **Group K-Fold:** semua data milik satu grup (misalnya satu pelanggan) berada di fold yang sama. Mencegah model “mengenali” pelanggan yang sama di data latih dan validasi.
+- **Time Series Split:** data latih selalu berasal dari masa **sebelum** data validasi. Wajib untuk data berurutan waktu, seperti penjualan atau harga.
+
+<KFoldLab />
+
+### Data leakage: musuh paling licik
+
+Leakage terjadi ketika informasi yang tidak akan tersedia saat prediksi sungguhan ikut masuk ke proses training. Gejalanya: skor terlalu bagus untuk jadi kenyataan, lalu model gagal total saat dipakai.
+
+**Eksperimen yang mengejutkan.** Kita buat 100 data dengan 5.000 fitur **acak murni** dan label juga acak. Seharusnya mustahil diprediksi, jadi akurasinya sekitar 50%. Di eksperimen modul, hasilnya `Akurasi dengan kebocoran : 85%` dan `Akurasi tanpa kebocoran : 48%`.
+
+<LeakageLab />
+
+<CodeRunner title="leakage.py" code={String.raw`
+import numpy as np
+from sklearn.feature_selection import SelectKBest, f_classif
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import cross_val_score
+from sklearn.pipeline import make_pipeline
+
+rng = np.random.default_rng(0)
+X = rng.normal(size=(100, 5000))          # 5.000 fitur acak murni
+y = rng.integers(0, 2, 100)               # label acak: mustahil diprediksi
+
+# SALAH: pilih fitur pakai SELURUH data, baru cross-validation
+X_pilih = SelectKBest(f_classif, k=20).fit_transform(X, y)
+salah = cross_val_score(LogisticRegression(), X_pilih, y, cv=5).mean()
+
+# BENAR: seleksi fitur di DALAM setiap fold lewat pipeline
+pipe = make_pipeline(SelectKBest(f_classif, k=20), LogisticRegression())
+benar = cross_val_score(pipe, X, y, cv=5).mean()
+
+print(f"Akurasi dengan kebocoran : {salah:.0%}")
+print(f"Akurasi tanpa kebocoran  : {benar:.0%}")
+`} />
+
+Dari 5.000 fitur acak, pasti ada 20 yang **kebetulan** berkorelasi dengan label. Kalau seleksi dilakukan sebelum split, data validasi ikut “memilih” fitur-fitur itu, sehingga model terlihat 85% akurat pada data yang sebenarnya tidak bisa diprediksi.
+
+### Sumber leakage yang paling sering
+
+| Jenis | Contoh | Pencegahan |
+| --- | --- | --- |
+| Preprocessing sebelum split | Scaling, imputasi, atau seleksi fitur memakai seluruh data | Masukkan semua langkah ke dalam `Pipeline` |
+| Target leakage | Fitur “jumlah klaim yang disetujui” untuk memprediksi fraud klaim | Tanyakan: apakah nilai ini sudah ada **saat** prediksi dibuat? |
+| Leakage waktu | Memakai data bulan depan untuk memprediksi bulan ini | Time series split |
+| Duplikat atau grup | Transaksi pelanggan yang sama di latih dan uji | Group K-Fold, deduplikasi |
+
+<Latihan>
+
+1. Kamu melakukan `StandardScaler().fit_transform(X)` lalu `train_test_split`. Apa masalahnya, dan seberapa serius?
+2. Model prediksi churn mendapat AUC 0,99. Fitur paling penting: “tanggal_terakhir_login”. Apa yang kamu curigai?
+3. Untuk memprediksi penjualan minggu depan, kenapa K-Fold biasa berbahaya?
+
+<Jawaban>
+
+1. Mean dan standar deviasi dihitung dari seluruh data, termasuk data uji, jadi ada sedikit kebocoran. Untuk scaling biasanya dampaknya kecil, tapi kebiasaannya berbahaya, karena langkah yang sama dengan seleksi fitur atau target encoding bisa sangat merusak. Selalu pakai pipeline.
+2. Target leakage. Pelanggan yang sudah churn otomatis berhenti login, jadi fitur ini “mengintip” jawabannya. Untuk prediksi sungguhan, kamu harus memakai data sampai titik waktu prediksi saja.
+3. K-Fold mengacak data, sehingga model bisa dilatih dengan data bulan Desember lalu diuji pada data Oktober. Model “melihat masa depan”, dan skornya jadi terlalu optimistis. Pakai `TimeSeriesSplit`.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.valid} />
+
+</Section>
+
+<Section id="metrik" kicker="Bagian 4" title="Metrik evaluasi yang tepat" short="Metrik">
+
+<Intinya>Metrik harus mencerminkan biaya kesalahan di dunia nyata. Pada data tidak seimbang, akurasi hampir selalu menyesatkan. Yang perlu dilihat adalah precision, recall, PR-AUC, dan threshold yang dipilih berdasarkan biaya bisnis.</Intinya>
+
+### Akurasi 98,8% yang tidak berguna
+
+Kita pakai dataset fraud sintetis: 20.000 transaksi, sekitar 1,2% di antaranya fraud. Model paling malas, yang **selalu menjawab “normal”**, mendapat akurasi 98,8%, tapi tidak menangkap satu pun fraud (recall 0%). Akurasi tinggi, manfaatnya nol.
+
+### Confusion matrix: empat kemungkinan
+
+| | Diprediksi fraud | Diprediksi normal |
+| --- | --- | --- |
+| **Benar-benar fraud** | True Positive (TP): tertangkap | False Negative (FN): **lolos** |
+| **Benar-benar normal** | False Positive (FP): alarm palsu | True Negative (TN): aman |
+
+Dari empat angka ini lahir metrik-metrik utama:
+
+$$
+\text{Precision} = \frac{TP}{TP + FP}
+\qquad
+\text{Recall} = \frac{TP}{TP + FN}
+\qquad
+F_1 = 2 \cdot \frac{\text{Precision} \cdot \text{Recall}}{\text{Precision} + \text{Recall}}
+$$
+
+<Analogi title="Analogi jaring ikan">**Precision:** dari semua yang tertangkap jaring, berapa persen yang benar-benar ikan (bukan sampah)? **Recall:** dari semua ikan di laut, berapa persen yang berhasil tertangkap? Jaring yang lebih lebar menangkap lebih banyak ikan (recall naik) tapi juga lebih banyak sampah (precision turun). Itulah trade-off yang dikendalikan oleh threshold.</Analogi>
+
+### Hasil model XGBoost di threshold 0,5
+
+| Metrik | Nilai |
+| --- | --- |
+| Akurasi | 99,5% |
+| Precision | 100% (71 alarm, semuanya benar) |
+| Recall | 58,2% (71 dari 122 fraud tertangkap, **51 lolos**) |
+| F1 | 0,74 |
+| ROC-AUC | 0,904 |
+| PR-AUC | 0,734 |
+
+Precision 100% terdengar sempurna, tapi 51 fraud lolos. Apakah itu baik? Tergantung **biaya** masing-masing kesalahan.
+
+### Memilih threshold berdasarkan biaya
+
+Misalkan setiap fraud yang lolos merugikan Rp1 juta, dan setiap alarm palsu butuh review manual seharga Rp20 ribu. Total biaya = FN × 1.000.000 + FP × 20.000.
+
+| Threshold | Precision | Recall | Fraud lolos (FN) | Alarm palsu (FP) | Total biaya |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0,50 (default) | 1,00 | 0,58 | 51 | 0 | Rp51,0 juta |
+| 0,10 | 0,80 | 0,67 | 40 | 20 | Rp40,4 juta |
+| **0,01** | 0,31 | 0,78 | 27 | 209 | **Rp31,2 juta** |
+
+Menurunkan threshold dari 0,5 ke 0,01 menghemat **Rp19,8 juta (sekitar 39%)** per 10.000 transaksi. Precision turun drastis, tapi itu tidak masalah karena alarm palsu murah.
+
+<ThresholdLab />
+
+Ada rumus praktisnya. Kalau probabilitas model terkalibrasi dengan baik, threshold optimal kira-kira:
+
+$$
+t^* = \frac{\text{biaya FP}}{\text{biaya FP} + \text{biaya FN}} = \frac{20.000}{20.000 + 1.000.000} \approx 0{,}02
+$$
+
+Hasil eksperimen (0,01) memang dekat dengan angka teori ini.
+
+### ROC-AUC lawan PR-AUC
+
+- **ROC-AUC** mengukur seberapa baik model mengurutkan kasus positif di atas kasus negatif. Kelemahannya, metrik ini dipengaruhi jumlah TN yang sangat besar, sehingga terlihat bagus (0,904) di data tidak seimbang.
+- **PR-AUC** (average precision) hanya melihat kelas positif, sehingga lebih jujur untuk kasus langka seperti fraud (0,734). Sebagai patokan, model acak punya PR-AUC sekitar porsi kelas positif, yaitu 0,012.
+
+Untuk fraud, churn, dan deteksi penyakit langka, laporkan PR-AUC di samping ROC-AUC.
+
+### Metrik regresi
+
+| Metrik | Arti | Kapan dipakai |
+| --- | --- | --- |
+| MAE | Rata-rata selisih absolut | Mudah dijelaskan (“rata-rata meleset 25 juta”), tahan outlier |
+| RMSE | Akar rata-rata selisih kuadrat | Menghukum kesalahan besar lebih keras |
+| MAPE | Rata-rata selisih dalam persen | Membandingkan skala berbeda, tapi rusak kalau ada nilai asli mendekati 0 |
+| R² | Porsi variasi yang dijelaskan model | 1 = sempurna, 0 = sama dengan menebak rata-rata |
+
+Untuk prediksi harga rumah, misalnya, kombinasi MAE (mudah dipahami pengguna) dan RMSE (sensitif kesalahan besar) adalah pilihan yang umum.
+
+<Latihan>
+
+1. Dari 1.000 pasien, 50 sakit. Model menandai 80 pasien, dan 40 di antaranya benar-benar sakit. Hitung precision dan recall (dalam persen). <Cek ans={50} tol={0.5} unit="precision %" />
+2. Untuk filter spam email, mana yang lebih mahal: FP atau FN? Ke arah mana threshold digeser?
+3. Kalau biaya FP dan FN sama besar, berapa threshold optimal menurut rumus di atas? <Cek ans={0.5} tol={0.001} />
+
+<Jawaban>
+
+1. TP = 40, FP = 80 − 40 = 40, FN = 50 − 40 = 10. Precision = 40/80 = **50%**. Recall = 40/50 = **80%**.
+2. FP lebih mahal: email penting yang masuk folder spam bisa merugikan, sedangkan satu spam yang lolos hanya mengganggu. Threshold dinaikkan, supaya model hanya menandai spam kalau sangat yakin.
+3. t\* = c / (c + c) = **0,5**. Threshold default 0,5 hanya optimal kalau kedua jenis kesalahan sama mahalnya, dan itu jarang terjadi di dunia nyata.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.metrik} />
+
+</Section>
+
+<Section id="pohon" kicker="Bagian 5" title="Decision tree dari dalam" short="Decision tree">
+
+<Intinya>Pohon keputusan membagi data dengan serangkaian pertanyaan ya/tidak. Di setiap langkah, ia memilih pertanyaan yang paling banyak “memurnikan” kelompok, diukur dengan Gini atau entropy. Pohon adalah fondasi Random Forest dan XGBoost.</Intinya>
+
+<Analogi title="Analogi permainan 20 pertanyaan">Untuk menebak hewan dengan sedikit pertanyaan, pertanyaan pertama yang bagus adalah “apakah ia mamalia?”, bukan “apakah ia jerapah?”. Pertanyaan yang baik membagi kemungkinan menjadi kelompok yang jelas berbeda. Pohon keputusan melakukan hal yang sama secara matematis.</Analogi>
+
+### Mengukur “kemurnian”: Gini impurity
+
+$$
+\text{Gini} = 1 - \sum_k p_k^2
+$$
+
+$p_k$ adalah porsi kelas k di dalam kelompok. Gini = 0 artinya kelompok murni (semua satu kelas). Gini = 0,5 untuk dua kelas artinya campur rata 50:50.
+
+### Contoh hitung manual: memprediksi churn
+
+Ada 10 pelanggan, 4 di antaranya churn. Gini awal = 1 − (0,4² + 0,6²) = 1 − 0,52 = **0,48**.
+
+**Kandidat A, “kontrak bulanan?”:**
+
+- Ya: 5 pelanggan (4 churn, 1 bertahan). Gini = 1 − (0,8² + 0,2²) = **0,32**
+- Tidak: 5 pelanggan (0 churn, 5 bertahan). Gini = **0**
+- Gini tertimbang = 0,5 × 0,32 + 0,5 × 0 = **0,16**
+
+**Kandidat B, “umur di bawah 30?”:**
+
+- Ya: 6 pelanggan (3 churn, 3 bertahan). Gini = 1 − (0,5² + 0,5²) = **0,50**
+- Tidak: 4 pelanggan (1 churn, 3 bertahan). Gini = 1 − (0,25² + 0,75²) = **0,375**
+- Gini tertimbang = 0,6 × 0,50 + 0,4 × 0,375 = **0,45**
+
+Kandidat A menurunkan Gini sebanyak 0,32, sedangkan B hanya 0,03. Pohon memilih A.
+
+<GiniLab />
+
+Proses ini diulang di setiap cabang sampai berhenti, misalnya karena kedalaman maksimum tercapai atau kelompoknya sudah terlalu kecil. Untuk fitur angka, pohon mencoba semua titik potong yang mungkin (“umur kurang dari 25?”, “umur kurang dari 26?”, dan seterusnya) dan memilih yang terbaik, persis seperti grafik batang di lab.
+
+### Pohon untuk regresi
+
+Untuk target angka, ukuran kemurniannya diganti dengan **variance** (atau MSE). Nilai prediksi di setiap daun adalah rata-rata target di daun itu. Ini penting untuk Bagian 6, karena XGBoost memakai pohon regresi bahkan untuk klasifikasi.
+
+### Kekuatan dan kelemahan
+
+| Kekuatan | Kelemahan |
+| --- | --- |
+| Mudah dijelaskan: berupa aturan “jika–maka” | Mudah overfit kalau dibiarkan tumbuh dalam |
+| Tidak perlu scaling fitur | Tidak stabil: data sedikit berubah, pohon bisa berubah total |
+| Menangkap interaksi antar fitur secara alami | Satu pohon jarang menjadi model terbaik |
+
+Kelemahan “mudah overfit dan tidak stabil” artinya pohon tunggal punya **variance tinggi**. Solusinya adalah menggabungkan banyak pohon. Itulah ensemble.
+
+### Hyperparameter yang mengendalikan overfit
+
+- `max_depth`: kedalaman maksimum. Semakin dalam, semakin rumit.
+- `min_samples_leaf` (di XGBoost mirip `min_child_weight`): jumlah minimum data di setiap daun.
+- `max_features`: berapa fitur yang dipertimbangkan di setiap split.
+
+<TreeGrowLab />
+
+<Latihan>
+
+1. Sebuah kelompok berisi 8 fraud dan 2 normal. Berapa Gini-nya? <Cek ans={0.32} tol={0.001} />
+2. Kenapa pohon keputusan tidak butuh standardisasi fitur?
+3. Pohon dengan `max_depth=None` mendapat akurasi latih 100%. Apa yang hampir pasti terjadi di data validasi?
+
+<Jawaban>
+
+1. 1 − (0,8² + 0,2²) = 1 − 0,68 = **0,32**.
+2. Pohon hanya bertanya “apakah fitur ini lebih kecil dari ambang tertentu?”. Mengubah skala fitur (misalnya dikali 1.000) hanya menggeser ambangnya, tapi urutan data dan hasil split-nya tetap sama.
+3. Overfit. Pohon tumbuh sampai setiap daun hanya berisi satu atau beberapa sampel, artinya ia menghafal data latih, termasuk noise-nya. Skor validasinya akan jauh lebih rendah.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.tree} />
+
+</Section>
+
+<Section id="ensemble" kicker="Bagian 6" title="Ensemble: Random Forest, gradient boosting, dan XGBoost" short="Boosting & XGBoost">
+
+<Intinya>Banyak pohon sederhana yang digabung jauh lebih kuat daripada satu pohon rumit. Random Forest menggabungkan pohon-pohon **paralel** untuk mengurangi variance. Gradient boosting membangun pohon secara **berurutan**, dan setiap pohon baru memperbaiki kesalahan pohon-pohon sebelumnya.</Intinya>
+
+### Dua filosofi ensemble
+
+| | Bagging (Random Forest) | Boosting (Gradient Boosting, XGBoost) |
+| --- | --- | --- |
+| Cara membangun | Banyak pohon dalam, dilatih paralel pada sampel acak | Banyak pohon dangkal, dilatih berurutan |
+| Yang dikurangi | Variance | Bias, dan variance lewat regularisasi |
+| Analogi | Rapat 100 ahli yang bekerja terpisah, lalu suaranya dirata-rata | Murid yang mengerjakan ulang soal yang tadi salah, lagi dan lagi |
+| Risiko | Jarang overfit, tapi akurasinya bisa mentok | Bisa overfit kalau jumlah pohon terlalu banyak tanpa early stopping |
+
+**Random Forest** membuat setiap pohon berbeda dengan dua sumber keacakan: setiap pohon dilatih pada sampel acak dengan pengembalian (*bootstrap*), dan di setiap split hanya sebagian fitur yang dipertimbangkan. Kesalahan pohon-pohon yang berbeda cenderung saling membatalkan saat dirata-rata.
+
+### Gradient boosting: belajar dari sisa kesalahan
+
+1. Mulai dengan tebakan awal, misalnya rata-rata target.
+2. Hitung **residual**: target dikurangi prediksi saat ini.
+3. Latih pohon kecil untuk memprediksi residual itu.
+4. Tambahkan prediksi pohon itu ke prediksi lama, dikali learning rate (langkah kecil).
+5. Ulangi dari langkah 2.
+
+<BoostingLab />
+
+### Contoh hitung manual: 4 rumah
+
+Harga asli (juta): 300, 400, 500, 800. Learning rate 0,5.
+
+| Langkah | Rumah 1 | Rumah 2 | Rumah 3 | Rumah 4 | MSE |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Harga asli | 300 | 400 | 500 | 800 | |
+| Prediksi awal (rata-rata) | 500 | 500 | 500 | 500 | 35.000 |
+| Residual 1 | −200 | −100 | 0 | +300 | |
+| Prediksi setelah pohon 1 (daun −100 dan +300) | 450 | 450 | 450 | 650 | 12.500 |
+| Residual 2 | −150 | −50 | +50 | +150 | |
+| Prediksi setelah pohon 2 (daun −100 dan +100) | 400 | 400 | 500 | 700 | 5.000 |
+
+Pohon 1 memisahkan rumah {1,2,3} dari {4}, pohon 2 memisahkan {1,2} dari {3,4}. Hanya dengan dua pohon sederhana, MSE turun dari 35.000 menjadi 5.000. Setiap pohon fokus pada bagian yang masih salah.
+
+### Kenapa disebut “gradient”?
+
+Untuk loss MSE (dibagi 2), turunannya terhadap prediksi adalah ŷ − y. Residual y − ŷ adalah **negatif gradien**. Jadi setiap pohon baru sebenarnya melangkah ke arah berlawanan dengan gradien, persis gradient descent dari Modul 1. Bedanya, yang diperbarui bukan bobot, melainkan prediksinya langsung.
+
+Ini juga membuat gradient boosting fleksibel. Ganti loss-nya dengan log-loss, dan “residual” berubah menjadi gradien log-loss. Dengan cara inilah klasifikasi bisa dikerjakan dengan pohon regresi.
+
+### Apa yang membuat XGBoost istimewa?
+
+**1. Memakai turunan kedua (Hessian).** Selain gradien g, XGBoost juga memakai turunan kedua h, seperti metode Newton. Bobot optimal setiap daun dihitung langsung:
+
+$$
+w^* = -\frac{G}{H + \lambda}
+\qquad G = \sum_{i \in \text{daun}} g_i, \quad H = \sum_{i \in \text{daun}} h_i
+$$
+
+Untuk MSE, g = ŷ − y dan h = 1. Ambil daun berisi rumah 1–3 dari contoh di atas: G = 200 + 100 + 0 = 300 dan H = 3. Tanpa regularisasi (λ = 0), w\* = −100, sama dengan rata-rata residual. Dengan λ = 1, w\* = −300/4 = **−75**. Regularisasi menarik nilai daun ke arah nol, apalagi untuk daun yang datanya sedikit.
+
+**2. Regularisasi bawaan.** Rumus gain untuk memutuskan apakah sebuah split layak dibuat:
+
+$$
+\text{Gain} = \frac{1}{2}\left[\frac{G_L^2}{H_L + \lambda} + \frac{G_R^2}{H_R + \lambda} - \frac{(G_L + G_R)^2}{H_L + H_R + \lambda}\right] - \gamma
+$$
+
+Split hanya dibuat kalau gain-nya positif. γ (gamma) adalah “biaya” minimum untuk menambah satu daun, sehingga split yang manfaatnya kecil otomatis dibatalkan.
+
+<XgbLeafLab />
+
+**3. Fitur rekayasa lainnya:**
+
+- **Missing value bawaan:** saat training, XGBoost mempelajari arah terbaik (kiri atau kanan) untuk data yang kosong di setiap split
+- **Shrinkage** (`learning_rate`/`eta`) dan **subsampling** baris (`subsample`) dan kolom (`colsample_bytree`), mirip Random Forest
+- **Algoritma histogram** (`tree_method="hist"`): nilai fitur dikelompokkan ke dalam bin, sehingga pencarian split jauh lebih cepat
+- Implementasi C++ yang paralel. Di mini-project, XGBoost 20 kali lebih cepat daripada implementasi Python dengan hasil setara
+
+### Hyperparameter XGBoost dan urutan tuning
+
+| Hyperparameter | Fungsi | Nilai awal yang wajar |
+| --- | --- | --- |
+| `n_estimators` + early stopping | Jumlah pohon; hentikan saat skor validasi berhenti membaik | 1.000 dengan `early_stopping_rounds=50` |
+| `learning_rate` | Besar langkah setiap pohon | 0,05–0,1 |
+| `max_depth` | Kerumitan setiap pohon | 3–6 |
+| `min_child_weight` | Minimum jumlah H di daun; menahan daun kecil | 1–10 |
+| `subsample`, `colsample_bytree` | Porsi baris dan kolom per pohon | 0,7–0,9 |
+| `reg_lambda`, `reg_alpha`, `gamma` | Regularisasi | 1, 0, 0 lalu dinaikkan kalau overfit |
+
+Urutan yang praktis: tetapkan learning rate 0,1 dan pakai early stopping → tuning `max_depth` dan `min_child_weight` → tuning `subsample` dan `colsample_bytree` → tuning regularisasi → terakhir turunkan learning rate (misalnya ke 0,03) dan biarkan early stopping menambah jumlah pohon.
+
+<Latihan>
+
+1. Lanjutkan contoh 4 rumah satu langkah lagi. Residual setelah pohon 2 adalah −100, 0, 0, +100. Kalau pohon 3 memisahkan {1} dan {2,3,4}, berapa prediksi baru rumah 1? <Cek ans={350} tol={0.5} />
+2. Kenapa learning rate kecil biasanya memberi hasil lebih baik, dan apa harganya?
+3. Dengan λ = 4, berapa bobot daun untuk rumah 1–3 dari contoh XGBoost di atas? <Cek ans={-42.86} tol={0.1} />
+
+<Jawaban>
+
+1. Daun {1} bernilai −100, daun {2,3,4} bernilai rata-rata (0 + 0 + 100)/3 ≈ 33,3. Prediksi rumah 1 = 400 + 0,5 × (−100) = **350**.
+2. Langkah kecil membuat setiap pohon hanya mengoreksi sedikit, sehingga model tidak terlalu cepat mengikuti noise, dan kesalahan satu pohon bisa diperbaiki pohon berikutnya. Harganya: butuh lebih banyak pohon, jadi training dan prediksi lebih lambat.
+3. w\* = −300 / (3 + 4) ≈ **−42,9**. Semakin besar λ, semakin kuat nilai daun ditarik ke nol.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.boost} />
+
+</Section>
+
+<Section id="imbalance-shap" kicker="Bagian 7" title="Data tidak seimbang, feature engineering, dan SHAP" short="Imbalance & SHAP">
+
+<Intinya>Tiga keterampilan yang membedakan model “jalan” dengan model yang benar-benar dipakai: menangani kelas langka dengan benar, membuat fitur yang bermakna tanpa membocorkan target, dan menjelaskan kenapa model membuat sebuah prediksi.</Intinya>
+
+### Menangani data tidak seimbang
+
+| Teknik | Cara kerja | Catatan |
+| --- | --- | --- |
+| Pindah threshold | Pilih threshold berdasarkan biaya (Bagian 4) | Paling sederhana dan sering paling efektif |
+| Bobot kelas | Kesalahan pada kelas langka dihukum lebih berat | XGBoost: `scale_pos_weight` ≈ jumlah negatif / jumlah positif |
+| Resampling | Undersampling kelas mayoritas, atau oversampling seperti SMOTE | **Hanya** pada data latih, di dalam setiap fold, tidak pernah pada data uji |
+| Metrik yang tepat | PR-AUC, recall pada precision tertentu, biaya | Bukan akurasi |
+
+Pada data fraud yang sama, memasang `scale_pos_weight=81` mengubah keseimbangan di threshold 0,5:
+
+| Model | Precision | Recall | PR-AUC |
+| --- | ---: | ---: | ---: |
+| Tanpa bobot | 1,00 | 0,58 | 0,734 |
+| `scale_pos_weight=81` | 0,90 | 0,67 | 0,736 |
+
+Perhatikan bahwa PR-AUC hampir sama. Bobot kelas terutama **menggeser** titik operasi model, mirip menurunkan threshold. Kemampuan dasar model untuk membedakan fraud tidak banyak berubah.
+
+### Feature engineering: tempat nilai sesungguhnya
+
+Untuk data tabular, fitur yang baik sering lebih berpengaruh daripada pilihan model.
+
+- **Rasio dan selisih:** nominal transaksi dibagi rata-rata nominal pengguna. Transaksi Rp5 juta biasa bagi satu orang, tapi aneh bagi orang lain.
+- **Agregasi waktu:** jumlah transaksi dalam 1 jam atau 24 jam terakhir, dihitung hanya dari data **sebelum** transaksi itu.
+- **Fitur tanggal:** jam, hari dalam minggu, akhir bulan, hari libur.
+- **Encoding kategori:** one-hot untuk kategori sedikit. Untuk kategori yang sangat banyak (misalnya ID merchant), *target encoding* bisa dipakai, tapi wajib dihitung di dalam fold karena memakai target dan rawan bocor.
+
+### SHAP: menjelaskan setiap prediksi
+
+Feature importance biasa hanya memberi tahu fitur mana yang penting **secara umum**. SHAP menjawab pertanyaan yang lebih berguna: *kenapa transaksi ini dianggap fraud?*
+
+<Analogi title="Analogi patungan pizza">Tiga orang patungan membeli pizza seharga Rp150 ribu. Berapa bagian yang adil untuk masing-masing? Shapley value, dari teori permainan, menghitung kontribusi rata-rata setiap pemain di semua kemungkinan urutan bergabung. SHAP menerapkan ide ini: prediksi adalah “hasil kerja sama” fitur-fitur, dan setiap fitur mendapat bagian yang adil.</Analogi>
+
+Sifat terpentingnya: **base value + jumlah semua kontribusi = prediksi model**, persis. XGBoost bisa menghitung SHAP sendiri tanpa library tambahan:
+
+```python
+import numpy as np
+import xgboost as xgb
+
+contrib = model.get_booster().predict(xgb.DMatrix(X_te[i:i+1]), pred_contribs=True)[0]
+base, kontribusi = contrib[-1], contrib[:-1]
+margin = base + kontribusi.sum()                    # dalam satuan log-odds
+print(f"probabilitas {1 / (1 + np.exp(-margin)):.3f}")
+```
+
+<ShapLab />
+
+Hasil `predict_proba` untuk transaksi ini juga 0,999, sama persis dengan penjumlahan SHAP. Penjelasan seperti ini yang dibutuhkan tim fraud saat memutuskan memblokir sebuah transaksi, atau tim retensi saat memilih tawaran untuk pelanggan yang hampir churn.
+
+<Latihan>
+
+1. Kamu melakukan SMOTE pada seluruh data, lalu cross-validation. Skornya sangat bagus. Apa masalahnya?
+2. Kenapa fitur “jumlah transaksi 24 jam terakhir” harus dihitung hanya dari data sebelum transaksi tersebut?
+3. Sebuah prediksi churn punya base value −1,0 dan total kontribusi +2,5. Berapa probabilitas churn-nya? <Cek ans={0.82} tol={0.006} />
+
+<Jawaban>
+
+1. SMOTE membuat sampel sintetis dari tetangga-tetangganya. Kalau dilakukan sebelum split, sampel sintetis di data validasi adalah “kembaran” sampel di data latih. Itu leakage, dan skornya terlalu optimistis. Lakukan SMOTE di dalam pipeline (misalnya `imblearn.pipeline.Pipeline`) agar hanya diterapkan pada data latih di setiap fold.
+2. Saat prediksi sungguhan, transaksi yang terjadi setelahnya belum ada. Kalau ikut dihitung, model belajar dari informasi masa depan (leakage waktu), lalu performanya anjlok di produksi.
+3. Log-odds = −1,0 + 2,5 = 1,5. Probabilitas = 1 / (1 + e^(−1,5)) ≈ **0,82**.
+
+</Jawaban>
+</Latihan>
+
+</Section>
+
+<Section id="proyek" kicker="Mini-project" title="Gradient boosting dari nol lawan XGBoost" short="Mini-project">
+
+<Intinya>Kamu akan menulis gradient boosting sendiri dalam sekitar 25 baris, lalu membandingkannya dengan scikit-learn dan XGBoost. Hasilnya membuktikan bahwa kamu paham algoritma di balik model yang paling sering kamu pakai.</Intinya>
+
+### Rencana
+
+1. Buat class `GradientBoostingScratch` dengan `fit` dan `predict` bergaya scikit-learn (Modul 2)
+2. Gunakan pohon regresi kecil sebagai *weak learner*
+3. Latih pada `make_friedman1`, dataset regresi sintetis dengan hubungan non-linear dan noise berstandar deviasi 1,0
+4. Bandingkan RMSE dan waktu training dengan scikit-learn dan XGBoost memakai hyperparameter yang sama
+
+### Kode lengkap
+
+```python
+"""Gradient boosting untuk regresi, dibangun dari nol dengan pohon kecil sebagai weak learner."""
+import time
+
+import numpy as np
+from sklearn.datasets import make_friedman1
+from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.model_selection import train_test_split
+from sklearn.tree import DecisionTreeRegressor
+from xgboost import XGBRegressor
+
+
+class GradientBoostingScratch:
+    def __init__(self, n_estimators: int = 200, learning_rate: float = 0.1, max_depth: int = 3) -> None:
+        self.n_estimators = n_estimators
+        self.learning_rate = learning_rate
+        self.max_depth = max_depth
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "GradientBoostingScratch":
+        self.base_ = y.mean()                       # tebakan awal: rata-rata
+        pred = np.full(len(y), self.base_)
+        self.trees_, self.history_ = [], []
+        for _ in range(self.n_estimators):
+            residual = y - pred                     # = negatif gradien dari MSE/2
+            tree = DecisionTreeRegressor(max_depth=self.max_depth).fit(X, residual)
+            pred += self.learning_rate * tree.predict(X)   # langkah kecil ke arah residual
+            self.trees_.append(tree)
+            self.history_.append(np.mean((y - pred) ** 2))
+        return self
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        pred = np.full(len(X), self.base_)
+        for tree in self.trees_:
+            pred += self.learning_rate * tree.predict(X)
+        return pred
+
+
+def rmse(a: np.ndarray, b: np.ndarray) -> float:
+    return float(np.sqrt(np.mean((a - b) ** 2)))
+
+
+if __name__ == "__main__":
+    X, y = make_friedman1(n_samples=5000, noise=1.0, random_state=0)
+    X_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=0.3, random_state=0)
+
+    params = dict(n_estimators=200, learning_rate=0.1, max_depth=3)
+    models = {
+        "Buatan sendiri": GradientBoostingScratch(**params),
+        "scikit-learn": GradientBoostingRegressor(**params, random_state=0),
+        "XGBoost": XGBRegressor(**params, random_state=0),
+    }
+    print(f"Tebakan rata-rata saja : RMSE {rmse(y_te, np.full(len(y_te), y_tr.mean())):.3f}")
+    for name, m in models.items():
+        t0 = time.perf_counter()
+        m.fit(X_tr, y_tr)
+        dt = time.perf_counter() - t0
+        print(f"{name:22s} : RMSE {rmse(y_te, m.predict(X_te)):.3f} | waktu training {dt:.2f} detik")
+```
+
+### Output di mesin uji modul
+
+```text
+Tebakan rata-rata saja : RMSE 5.029
+Buatan sendiri         : RMSE 1.263 | waktu training 1.36 detik
+scikit-learn           : RMSE 1.262 | waktu training 1.37 detik
+XGBoost                : RMSE 1.251 | waktu training 0.06 detik
+```
+
+### Coba di browser
+
+XGBoost tidak tersedia di Python versi browser, jadi versi ini hanya membandingkan implementasimu dengan scikit-learn, dengan data lebih kecil supaya cepat:
+
+<CodeRunner title="gb_scratch_browser.py" code={String.raw`
+import time
+import numpy as np
+from sklearn.datasets import make_friedman1
+from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.model_selection import train_test_split
+from sklearn.tree import DecisionTreeRegressor
+
+
+class GradientBoostingScratch:
+    def __init__(self, n_estimators=100, learning_rate=0.1, max_depth=3):
+        self.n_estimators, self.learning_rate, self.max_depth = n_estimators, learning_rate, max_depth
+
+    def fit(self, X, y):
+        self.base_ = y.mean()
+        pred = np.full(len(y), self.base_)
+        self.trees_ = []
+        for _ in range(self.n_estimators):
+            residual = y - pred                                  # negatif gradien
+            tree = DecisionTreeRegressor(max_depth=self.max_depth).fit(X, residual)
+            pred += self.learning_rate * tree.predict(X)
+            self.trees_.append(tree)
+        return self
+
+    def predict(self, X):
+        pred = np.full(len(X), self.base_)
+        for tree in self.trees_:
+            pred += self.learning_rate * tree.predict(X)
+        return pred
+
+
+rmse = lambda a, b: float(np.sqrt(np.mean((a - b) ** 2)))
+X, y = make_friedman1(n_samples=2000, noise=1.0, random_state=0)
+X_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=0.3, random_state=0)
+
+print(f"Tebakan rata-rata : RMSE {rmse(y_te, np.full(len(y_te), y_tr.mean())):.3f}")
+for name, m in {"Buatan sendiri": GradientBoostingScratch(),
+                "scikit-learn  ": GradientBoostingRegressor(n_estimators=100, random_state=0)}.items():
+    t0 = time.perf_counter(); m.fit(X_tr, y_tr)
+    print(f"{name}    : RMSE {rmse(y_te, m.predict(X_te)):.3f} | {time.perf_counter() - t0:.2f} detik")
+`} />
+
+### Cara membaca hasilnya
+
+- **Implementasimu setara dengan scikit-learn:** RMSE 1,263 lawan 1,262. Bedanya hanya di digit ketiga, karena detail kecil cara pohon memilih split. Algoritmanya sama.
+- **Semua model mendekati batas noise.** Noise yang ditambahkan punya standar deviasi 1,0, jadi RMSE sekitar 1,25 berarti model sudah menangkap sebagian besar pola. Bandingkan dengan menebak rata-rata saja: RMSE 5,03.
+- **XGBoost sekitar 20 kali lebih cepat** dengan akurasi sedikit lebih baik, berkat algoritma histogram, implementasi C++, dan regularisasi bawaan. Inilah alasan XGBoost dipakai di produksi, sementara versi buatan sendiri dipakai untuk memahami.
+- **Baris terpenting** adalah `residual = y - pred` lalu `pred += self.learning_rate * tree.predict(X)`. Seluruh gradient boosting ada di dua baris itu.
+
+<Latihan title="Tantangan (pilih minimal dua)">
+
+1. Plot `history_` dan bandingkan kurva MSE untuk learning rate 0,3, 0,1, dan 0,03.
+2. Tambahkan early stopping: hentikan training kalau MSE validasi tidak membaik selama 20 pohon.
+3. Tambahkan parameter `subsample` (misalnya 0,8): setiap pohon dilatih pada sampel acak 80% data.
+4. Ubah menjadi klasifikasi biner dengan log-loss: residual diganti y − sigmoid(prediksi).
+5. Ganti `DecisionTreeRegressor` dengan pohon buatanmu sendiri yang memakai rumus gain XGBoost (dengan λ dan γ).
+
+Simpan di GitHub bersama package dari Modul 2. Saat interview ditanya “jelaskan cara kerja XGBoost”, kamu bisa menjawab sambil menunjuk kode yang kamu tulis sendiri.
+
+</Latihan>
+
+</Section>
+
+<Section id="ringkasan" kicker="Penutup" title="Ringkasan, kesalahan umum, dan cek pemahaman" short="Ringkasan">
+
+<Intinya>Model yang baik menyeimbangkan bias dan variance, dinilai dengan validasi yang jujur dan metrik yang sesuai biaya bisnis. Untuk data tabular, ensemble pohon seperti XGBoost biasanya menjadi pilihan terkuat, terutama kalau dipadukan dengan fitur yang baik dan penjelasan lewat SHAP.</Intinya>
+
+### Satu tabel untuk diingat
+
+| Konsep | Satu kalimat | Akan muncul lagi di |
+| --- | --- | --- |
+| Bias–variance | Terlalu sederhana meleset, terlalu rumit menghafal | Semua model, termasuk deep learning (Modul 4) |
+| Regularisasi L1/L2 | Denda untuk bobot besar | Weight decay (Modul 4), LoRA (Modul 8) |
+| Cross-validation | Setiap data bergiliran menjadi data validasi | Tuning di semua modul |
+| Data leakage | Informasi yang belum ada saat prediksi ikut masuk training | Evaluasi RAG dan LLM (Modul 6) |
+| Precision dan recall | Ketepatan alarm lawan cakupan tangkapan | Evaluasi retrieval di RAG (Modul 6) |
+| Threshold berbasis biaya | t\* ≈ biaya FP / (biaya FP + biaya FN) | Keputusan bisnis di setiap proyek |
+| Gini dan gain | Pilih split yang paling memurnikan kelompok | Semua model berbasis pohon |
+| Gradient boosting | Setiap pohon memprediksi sisa kesalahan | XGBoost, LightGBM, CatBoost |
+| SHAP | Pembagian kontribusi yang adil per prediksi | Monitoring dan responsible AI (Modul 9–10) |
+
+### Kesalahan umum
+
+- **Melaporkan akurasi pada data tidak seimbang.** Laporkan PR-AUC, precision, recall, dan biaya.
+- **Memakai threshold 0,5 tanpa berpikir.** Pilih berdasarkan biaya FP dan FN.
+- **Preprocessing sebelum split.** Semua langkah yang “belajar” dari data masuk ke pipeline.
+- **Tuning berulang kali pada data test.** Test hanya dipakai sekali, di akhir.
+- **XGBoost tanpa early stopping.** Jumlah pohon yang terlalu banyak membuat model overfit.
+- **SMOTE atau target encoding di luar fold.** Itu leakage terselubung.
+
+### Cek pemahaman (gaya pertanyaan interview)
+
+<Latihan title="Pertanyaan">
+
+1. Jelaskan trade-off bias–variance dengan contoh.
+2. Apa beda Random Forest dan gradient boosting?
+3. Kenapa XGBoost memakai turunan kedua, dan apa fungsi λ dan γ?
+4. Model fraud kamu punya akurasi 99%. Apa pertanyaan pertamamu?
+5. Bagaimana kamu menjelaskan sebuah prediksi XGBoost kepada tim bisnis?
+
+<Jawaban>
+
+1. Model sederhana, misalnya regresi linear untuk pola melengkung, selalu meleset ke arah yang sama (bias tinggi). Model sangat rumit, misalnya polinomial derajat 12 pada 20 titik, berubah drastis kalau datanya diganti dan menghafal noise (variance tinggi). Kompleksitas terbaik dicari lewat error validasi.
+2. Random Forest melatih banyak pohon dalam secara paralel pada sampel acak lalu merata-ratakannya, sehingga variance turun. Gradient boosting melatih pohon dangkal secara berurutan, dan setiap pohon memprediksi residual (negatif gradien) dari gabungan pohon sebelumnya, sehingga bias turun.
+3. Turunan kedua (Hessian) memberi informasi kelengkungan loss, sehingga bobot daun optimal bisa dihitung langsung (w\* = −G/(H+λ)) dan prosesnya konvergen lebih cepat. λ menarik bobot daun ke nol, terutama untuk daun dengan data sedikit. γ adalah gain minimum agar sebuah split boleh dibuat.
+4. “Berapa porsi fraud di data?” Kalau porsinya 1%, model yang selalu menjawab “normal” pun mendapat akurasi 99%. Lalu minta precision, recall, PR-AUC, confusion matrix, dan biaya pada threshold yang dipakai.
+5. Pakai SHAP: mulai dari rata-rata risiko (base value), lalu tunjukkan fitur mana yang menaikkan atau menurunkan risiko untuk kasus itu, beserta besarnya. Contoh: “risiko naik terutama karena nominal jauh di atas kebiasaan pengguna dan device yang belum pernah dipakai”.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.akhir} />
+
+### Sebelum lanjut ke Modul 4
+
+<Checklist items={[
+  'Aku bisa mendiagnosis underfit dan overfit dari error latih dan validasi',
+  'Aku tahu kapan memakai Ridge, Lasso, atau Elastic Net',
+  'Aku bisa menyebutkan empat sumber data leakage dan cara mencegahnya',
+  'Aku bisa memilih threshold berdasarkan biaya FP dan FN',
+  'Aku bisa menghitung Gini dan memilih split dengan tangan',
+  'Aku bisa menjelaskan gradient boosting dan rumus bobot daun XGBoost',
+  'Gradient boosting buatan sendiri sudah jalan dan hasilnya setara scikit-learn',
+]} />
+
+**Selanjutnya, Modul 4 — Deep Learning Fundamental:** neuron dan fungsi aktivasi, backpropagation di jaringan berlapis, optimizer seperti Adam, normalisasi, dan training loop PyTorch. Kamu juga akan membuat autograd mini sendiri.
+
+</Section>

@@ -1,0 +1,1191 @@
+import { Section, Intinya, Analogi, Target, Latihan, Jawaban, Cek, Quiz, Checklist } from '../../components/mdx/Blocks'
+import { CodeRunner } from '../../components/mdx/Code'
+import { ActivationLab, BoundaryLab, SoftmaxLab, BackpropLab, GraphLab, OptimizerLab, ScheduleLab, InitLab, NormLab, ConvLab, TrainLoopLab } from '../../components/labs/modul4'
+import { QUIZ } from './quiz.en'
+
+<Section id="pengantar" kicker="Introduction" title="Neural networks from ingredients you already know" short="Introduction">
+
+Neural networks sound complicated, but they are made of just three things you already know from Module 1: **matrix multiplication, non-linear functions, and gradient descent with the chain rule**. This module assembles those three into layered networks, then covers the tricks that let deep networks train stably.
+
+Everything in this module is the foundation of the Transformer (Module 5) and LLMs. GPT is essentially a stack of linear layers, activation functions, normalization, and residual connections, trained with Adam.
+
+| Question | Covered in |
+| --- | --- |
+| What does one neuron compute, and why does it need an activation function? | Part 1 |
+| How do gradients flow through a layered network? | Part 2 |
+| How does PyTorch compute gradients automatically? | Part 3 |
+| Why does almost everyone use Adam? | Part 4 |
+| Why are deep networks hard to train, and what fixes it? | Part 5 |
+| Why are CNNs a good fit for images? | Part 6 |
+| What does a correct training loop look like, and how do you debug it? | Part 7 |
+
+### How to use this module
+
+1. One section per session, about 45 minutes. Part 3 works best if you retype the code as you go.
+2. Every number in the text comes from a real run, and every hand-computed gradient was checked against PyTorch. The labs recompute in your browser; when sizes are reduced, the lab says so.
+3. PyTorch is not available in the browser version of Python. Code that runs here uses numpy or plain Python, while PyTorch code is shown with its original output.
+4. Do the exercises before opening the answers.
+
+<Target>**Goal for this module:** you can compute backpropagation by hand for a small network, write your own autograd that matches PyTorch, and write a correct PyTorch training loop without looking at an example.</Target>
+
+</Section>
+
+<Section id="neuron" kicker="Part 1" title="Neurons, layers, and activation functions" short="Neurons & activations">
+
+<Intinya>One neuron computes the dot product of its inputs and weights, adds a bias, then passes the result through a non-linear function. Without that non-linear function, a stack of layers of any depth is equivalent to a single linear regression.</Intinya>
+
+### One neuron
+
+$$
+z = \mathbf{w} \cdot \mathbf{x} + b, \qquad h = \sigma(z)
+$$
+
+This is exactly the linear regression from Module 1, plus a function σ (the activation) at the end.
+
+<Analogi title="Analogy of a judge">A neuron is a judge who gives a weighted score for each criterion (the dot product), then decides how “excited” to be in response (the activation).</Analogi>
+
+A **layer** is many neurons reading the same input. As in Module 1, all of them are computed at once with one matrix multiplication: $\mathbf{h} = \sigma(W\mathbf{x} + \mathbf{b})$.
+
+### Why do we need non-linearity?
+
+Without activations, two layers become $W_2(W_1\mathbf{x}) = (W_2W_1)\mathbf{x}$. The product of two matrices is still one matrix, so even a hundred layers are equivalent to **one** linear layer.
+
+The classic example is XOR: output 1 when exactly one of the inputs is 1.
+
+| x₁ | x₂ | XOR |
+| --- | --- | --- |
+| 0 | 0 | 0 |
+| 0 | 1 | 1 |
+| 1 | 0 | 1 |
+| 1 | 1 | 0 |
+
+No single straight line can separate the points labeled 1 from those labeled 0, so a linear model gets at most 3 out of 4 right. A network with one hidden layer and a non-linear activation can “fold” the input space so XOR separates easily. See it for yourself in this lab: start with width 0 (linear), then add neurons.
+
+<BoundaryLab />
+
+### Activation functions worth knowing
+
+| Activation | Short formula | Strengths | Weaknesses | Used in |
+| --- | --- | --- | --- | --- |
+| Sigmoid | 1 / (1 + e⁻ᶻ) | Output 0–1, works as a probability | Maximum derivative only 0.25; saturates at both ends | Binary classification output |
+| Tanh | (eᶻ − e⁻ᶻ) / (eᶻ + e⁻ᶻ) | Output −1 to 1, centered at zero | Still saturates at both ends | Older RNNs |
+| ReLU | max(0, z) | Simple, fast, derivative 1 for positive z | Neurons can “die” if z is always negative | Default for CNNs and MLPs |
+| GELU | z · Φ(z) | A smooth version of ReLU | Slightly more expensive to compute | Transformers: BERT, GPT |
+
+<ActivationLab />
+
+During backpropagation, the gradient is multiplied by the activation's derivative at **every layer**. The sigmoid's derivative is at most 0.25, so after 10 layers the gradient can shrink to 0.25¹⁰ ≈ 0.000001. This is the **vanishing gradient** problem, the main reason ReLU replaced sigmoid in hidden layers.
+
+### The output layer and softmax
+
+For multi-class classification, the last layer produces unconstrained numbers called **logits**. Softmax turns them into probabilities that sum to 1:
+
+$$
+p_k = \frac{e^{z_k}}{\sum_j e^{z_j}}
+$$
+
+Example: logits [2.0, 1.0, 0.1] become probabilities [0.659, 0.242, 0.099]. The first class is most likely, but the model is not 100% sure. The softmax lab is in Part 2, together with its gradient.
+
+<Latihan>
+
+1. A layer takes 784 inputs and has 256 neurons. How many parameters does it have? <Cek ans={200960} tol={0.5} unit="parameters" />
+2. Why is a 50-layer network with no activation functions no smarter than linear regression?
+3. A network with 10 sigmoid hidden layers learns very slowly in the early layers. Why, and what is the fix?
+
+<Jawaban>
+
+1. Weights 784 × 256 = 200,704, plus 256 biases, for a total of **200,960** parameters.
+2. A composition of linear functions is still linear: $W_{50} \cdots W_2W_1$ is just one matrix. That network can only draw decision boundaries that are straight lines (or flat planes).
+3. Vanishing gradients. The gradient is multiplied by the sigmoid's derivative (at most 0.25) at every layer, so by the time it reaches the early layers it is tiny. The fix: switch to ReLU or GELU, use proper initialization, normalization, and residual connections (Part 5).
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.neuron} />
+
+</Section>
+
+<Section id="backprop" kicker="Part 2" title="Backpropagation through layered networks" short="Backpropagation">
+
+<Intinya>Backpropagation is the chain rule from Module 1 applied layer by layer, from the loss back to the input. Each layer receives the gradient from the layer after it, multiplies it by its local derivative, and passes the result to the layer before it.</Intinya>
+
+### Worked example: a 2–2–1 network
+
+Input **x** = [1, 2], target y = 1, ReLU activation in the hidden layer, and loss $L = \tfrac{1}{2}(\hat{y} - y)^2$. Hidden weights: neuron 1 = [0.5, −0.5], neuron 2 = [0.3, 0.8]. Output weights: [1, −1].
+
+**Forward pass:**
+
+1. Neuron 1: z₁ = 0.5 × 1 + (−0.5) × 2 = **−0.5**, so h₁ = ReLU(−0.5) = **0**
+2. Neuron 2: z₂ = 0.3 × 1 + 0.8 × 2 = **1.9**, so h₂ = ReLU(1.9) = **1.9**
+3. Output: ŷ = 1 × 0 + (−1) × 1.9 = **−1.9**
+4. Loss: L = ½ × (−1.9 − 1)² = ½ × 8.41 = **4.205**
+
+**Backward pass:**
+
+1. dL/dŷ = ŷ − y = −1.9 − 1 = **−2.9**
+2. Output weight gradient: dL/dW₂ = dL/dŷ × h = −2.9 × [0, 1.9] = **[0, −5.51]**
+3. Gradient passed to the hidden layer: dL/dh = W₂ᵀ × dL/dŷ = [1, −1] × (−2.9) = **[−2.9, 2.9]**
+4. Through the ReLU (derivative 1 if z is positive, otherwise 0): dL/dz = [−2.9 × 0, 2.9 × 1] = **[0, 2.9]**
+5. Hidden weight gradient: dL/dW₁ = dL/dz × **x**ᵀ, so neuron 1's row = **[0, 0]** and neuron 2's row = 2.9 × [1, 2] = **[2.9, 5.8]**
+
+PyTorch gives exactly the same numbers: dL/dW₂ = [0, −5.51] and dL/dW₁ = [[0, 0], [2.9, 5.8]]. Follow each step in the lab, then press **Update weights** to watch the loss fall.
+
+<BackpropLab />
+
+<CodeRunner title="backprop_221.py" code={String.raw`
+import numpy as np
+
+x = np.array([1.0, 2.0]); y = 1.0
+W1 = np.array([[0.5, -0.5], [0.3, 0.8]])   # 2 hidden neurons
+W2 = np.array([1.0, -1.0])
+
+# ---------- forward ----------
+z = W1 @ x
+h = np.maximum(0, z)                        # ReLU
+y_hat = W2 @ h
+L = 0.5 * (y_hat - y) ** 2
+print(f"z = {z}, h = {h}, y_hat = {y_hat:.2f}, L = {L:.3f}")
+
+# ---------- backward ----------
+dy = y_hat - y                              # dL/dy_hat
+dW2 = dy * h                                # gradient from above x layer input
+dh = W2 * dy                                # W2 transpose x gradient
+dz = dh * (z > 0)                           # ReLU derivative
+dW1 = np.outer(dz, x)
+print("dL/dW2 =", dW2.round(4) + 0.0)          # + 0.0 removes the -0 sign
+print("dL/dW1 =", (dW1.round(4) + 0.0).tolist())
+
+# ---------- check the softmax + cross-entropy gradient with finite differences ----------
+def ce(logits, k):
+    p = np.exp(logits - logits.max()); p /= p.sum()
+    return -np.log(p[k]), p
+
+z3 = np.array([2.0, 1.0, 0.1])
+L3, p = ce(z3, 0)
+formula = p - np.eye(3)[0]                  # p - y
+numeric = np.array([(ce(z3 + 1e-6 * np.eye(3)[i], 0)[0] - L3) / 1e-6 for i in range(3)])
+print("p          =", p.round(3))
+print("p - y      =", formula.round(4))
+print("finite diff=", numeric.round(4))
+`} />
+
+### Two lessons from this example
+
+- **Every layer follows the same pattern.** Weight gradient = gradient from above × that layer's input. Gradient passed down = transposed weights × gradient from above. That is why the transpose (Module 1) shows up in backpropagation.
+- **ReLU neurons can “die”.** Neuron 1 has a negative z, so its gradient is zero and its weights do not change at all for this data. If a neuron's z is negative for **all** the data, it never learns again. A learning rate that is too large is a common cause. Variants like Leaky ReLU and GELU reduce this problem.
+
+### Softmax + cross-entropy: the most elegant gradient
+
+For classification, combining softmax with cross-entropy gives a very simple gradient with respect to the logits:
+
+$$
+\frac{\partial L}{\partial z_k} = p_k - y_k
+$$
+
+The predicted probabilities minus the one-hot label. With logits [2.0, 1.0, 0.1] and class 1 as the correct class, p = [0.659, 0.242, 0.099], so the gradient is [0.659 − 1, 0.242, 0.099] = **[−0.341, 0.242, 0.099]**. The correct class's logit is pushed up, the other logits are pushed down, in proportion to the misplaced confidence. The code above proves this formula with finite differences.
+
+<SoftmaxLab />
+
+This is why PyTorch combines the two in `nn.CrossEntropyLoss`, which takes raw logits. Do not put a softmax at the end of the model before this loss.
+
+<Latihan>
+
+1. In the example above, with a learning rate of 0.1, what is the new weight from x₂ to neuron 2 (originally 0.8)? <Cek ans={0.22} tol={0.001} />
+2. Why don't neuron 1's weights change after one step?
+3. A model gives probabilities [0.1, 0.7, 0.2] and the correct class is the third one. What is the gradient with respect to the logits?
+
+<Jawaban>
+
+1. The gradient is 5.8. New weight = 0.8 − 0.1 × 5.8 = **0.22**. The weight goes down because increasing it would make ŷ even more negative and further from the target.
+2. z₁ = −0.5 (negative), so the ReLU's derivative there is 0. Every gradient passing through neuron 1 is multiplied by zero.
+3. p − y = [0.1 − 0, 0.7 − 0, 0.2 − 1] = **[0.1, 0.7, −0.8]**. The third class's logit is pushed up the hardest, and the second class's logit (wrong but believed) is pushed down the hardest.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.backprop} />
+
+</Section>
+
+<Section id="autograd" kicker="Part 3" title="Building your own autograd" short="Autograd">
+
+<Intinya>Autograd works on two ideas. First, every number remembers which operation produced it, forming a *computational graph*. Second, `backward()` walks that graph backward and applies each operation's local derivative. With about 100 lines of Python you can build your own mini version.</Intinya>
+
+### Idea 1: every number is a node in a graph
+
+We wrap ordinary numbers in a `Value` class that stores three things: its value (`data`), its gradient (`grad`), and the “parents” that produced it (`_prev`). When you write `c = a * b`, the object `c` knows it was born from `a` and `b` through multiplication.
+
+### Idea 2: every operation knows its local derivative
+
+```python
+def __mul__(self, other):
+    other = other if isinstance(other, Value) else Value(other)
+    out = Value(self.data * other.data, (self, other), "*")
+
+    def _backward():                   # d(a*b)/da = b, d(a*b)/db = a
+        self.grad += other.data * out.grad
+        other.grad += self.data * out.grad
+    out._backward = _backward
+    return out
+```
+
+Each `_backward` applies the chain rule: **local derivative × gradient from above** (`out.grad`). The `+=` matters, because a value used in several places receives a gradient from every path, and those gradients are added up.
+
+### Idea 3: run backward in the right order
+
+A node may only pass its gradient on after **all** the nodes that use it are done. That order comes from a *topological sort*: arrange the nodes from input to output, then run `_backward` in reverse order.
+
+```python
+def backward(self) -> None:
+    order, visited = [], set()
+
+    def build(v):                      # topological order: children before parents
+        if v not in visited:
+            visited.add(v)
+            for child in v._prev:
+                build(child)
+            order.append(v)
+    build(self)
+
+    self.grad = 1.0                    # dL/dL = 1
+    for v in reversed(order):          # from the loss back to the inputs
+        v._backward()
+```
+
+### Watch the graph at work
+
+The expression used to test the autograd is `L = relu(tanh(a*b + a**2) * b + a)`. In this lab, the forward pass builds the nodes one by one, then the backward pass flows the gradients back. Notice how `a` receives gradients from three paths.
+
+<GraphLab />
+
+### Prove it: compare with PyTorch
+
+```text
+from scratch   : L=4.8921  dL/da=0.7880  dL/db=-1.3879
+PyTorch        : L=4.8921  dL/da=0.7880  dL/db=-1.3879
+```
+
+Identical to four decimal places. The full `Value`, `Neuron`, and `MLP` code, including a version you can run in the browser, is in the mini-project.
+
+### How it differs from real PyTorch
+
+| Mini autograd | PyTorch |
+| --- | --- |
+| One node per **number** | One node per **tensor**, for example a whole 1,000 × 1,000 matrix |
+| Plain Python | Highly optimized C++ and CUDA kernels |
+| Trains a 337-parameter MLP for 60 steps: about 40 seconds | Models with billions of parameters |
+
+The concept is identical. That is why PyTorch can compute gradients for any model you write, as long as each operation has a local derivative.
+
+<Latihan>
+
+1. Write `_backward` for the `exp` operation: out = eᵃ.
+2. Why must gradients be added (`+=`) rather than overwritten (`=`)? Hint: think about `b = a + a`.
+3. What happens if you call `backward()` twice without clearing `grad`?
+
+<Jawaban>
+
+1. The derivative of eᵃ is eᵃ itself, which is `out.data`. So: `self.grad += out.data * out.grad`.
+2. In `b = a + a`, `a` affects `b` through two paths, each with derivative 1, so db/da = 2. Overwriting gives the wrong answer, 1. The same principle applies when one weight is used for many samples in a batch.
+3. The gradients from both backward calls are **added**, so the value doubles. That is why in PyTorch we must call `optimizer.zero_grad()` at every training step.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.autograd} />
+
+</Section>
+
+<Section id="optimizer" kicker="Part 4" title="Optimizers: SGD, Momentum, Adam, and learning rate schedules" short="Optimizers">
+
+<Intinya>Plain gradient descent uses one learning rate for every direction, so it is slow on elongated loss surfaces. Momentum adds “inertia”, and Adam gives each parameter a learning rate that adapts itself. That is why Adam (and AdamW) is the default choice for deep learning.</Intinya>
+
+### The problem with SGD: a narrow valley
+
+Picture a valley that is very steep sideways but very gentle going forward, like a long ditch. The learning rate has to be small so you do not bounce off the steep direction, but then the steps in the gentle direction are tiny too.
+
+We test on $f(x, y) = \tfrac{1}{2}(x^2 + 100y^2)$, starting from (−10, 1). The y direction is 100 times steeper than x. SGD cannot use a learning rate above 2/100 = 0.02, because above that its steps in y bounce further and further out.
+
+| Optimizer | Learning rate | Loss at step 50 | Loss at step 149 | Reaches loss below 0.001 |
+| --- | --- | --- | --- | --- |
+| SGD | 0.019 | 7.34 | 0.165 | Not yet, after 150 steps |
+| Momentum (β = 0.9) | 0.019 | 0.54 | 0.0000139 | Step 106 |
+| Adam | 0.3 | 0.12 | 0.0000149 | Step 92 |
+
+<OptimizerLab />
+
+### Momentum: a rolling ball
+
+$$
+v_t = \beta \, v_{t-1} + g_t, \qquad w \leftarrow w - \eta \, v_t
+$$
+
+<Analogi title="Analogy of a rolling ball">A ball rolling downhill builds up speed. In a direction where the gradient always points the same way (the gentle direction), speed keeps accumulating. In a direction where the gradient flips back and forth (the steep direction), the left and right pushes cancel out. With β = 0.9, the effective step in a consistent direction can be up to 10 times larger.</Analogi>
+
+### Adam: a personal learning rate for every parameter
+
+$$
+m_t = \beta_1 m_{t-1} + (1-\beta_1) g_t
+\qquad
+v_t = \beta_2 v_{t-1} + (1-\beta_2) g_t^2
+$$
+
+$$
+\hat{m}_t = \frac{m_t}{1-\beta_1^t}, \quad \hat{v}_t = \frac{v_t}{1-\beta_2^t},
+\qquad
+w \leftarrow w - \eta \, \frac{\hat{m}_t}{\sqrt{\hat{v}_t} + \epsilon}
+$$
+
+- **m** is momentum: a moving average of the gradient
+- **v** is the average of the squared gradient: how “wild” that parameter's gradient is
+- The step is divided by √v, so parameters with large gradients get small steps, and parameters with small gradients get large steps
+- Dividing by (1 − βᵗ) corrects the bias early in training, because m and v start at zero
+
+The defaults almost always used: β₁ = 0.9, β₂ = 0.999, ε = 10⁻⁸. Analogy: Adam is like a hiker who remembers the general direction of the trip (m) as well as how rough the terrain is in each direction (v), and adjusts their stride accordingly.
+
+<CodeRunner title="optimizers_from_scratch.py" code={String.raw`
+import numpy as np
+
+def grad(p):                                     # f(x, y) = 0.5 * (x^2 + 100 y^2)
+    return np.array([p[0], 100 * p[1]])
+
+def f(p):
+    return 0.5 * (p[0] ** 2 + 100 * p[1] ** 2)
+
+def sgd(lr=0.019, steps=150):
+    p = np.array([-10.0, 1.0]); hist = []
+    for _ in range(steps):
+        hist.append(f(p)); p = p - lr * grad(p)
+    return hist
+
+def momentum(lr=0.019, beta=0.9, steps=150):
+    p = np.array([-10.0, 1.0]); v = np.zeros(2); hist = []
+    for _ in range(steps):
+        hist.append(f(p)); v = beta * v + grad(p); p = p - lr * v
+    return hist
+
+def adam(lr=0.3, b1=0.9, b2=0.999, eps=1e-8, steps=150):
+    p = np.array([-10.0, 1.0]); m = np.zeros(2); v = np.zeros(2); hist = []
+    for t in range(1, steps + 1):
+        hist.append(f(p)); g = grad(p)
+        m = b1 * m + (1 - b1) * g                # average gradient (momentum)
+        v = b2 * v + (1 - b2) * g ** 2           # average squared gradient
+        m_hat, v_hat = m / (1 - b1 ** t), v / (1 - b2 ** t)   # bias correction
+        p = p - lr * m_hat / (np.sqrt(v_hat) + eps)
+    return hist
+
+for name, h in [("SGD", sgd()), ("Momentum", momentum()), ("Adam", adam())]:
+    reached = next((i for i, l in enumerate(h) if l < 1e-3), None)
+    print(f"{name:9s} | step 50: {h[50]:.4f} | step 149: {h[-1]:.2e} | loss < 0.001 at step {reached}")
+
+print("SGD lr 0.05  :", [f"{v:.0f}" for v in sgd(lr=0.05, steps=6)], "<- explodes")
+`} />
+
+### AdamW: weight decay done right
+
+In plain Adam, L2 regularization added to the loss also gets divided by √v, so its effect is uneven across parameters. **AdamW** separates weight decay from the gradient computation: weights are shrunk directly by a small amount at each step. AdamW is the standard for training Transformers and LLMs.
+
+### Learning rate schedules
+
+The learning rate is rarely kept constant during training:
+
+- **Warmup:** start from a very small learning rate, then raise it slowly over the first hundreds or thousands of steps. Early in training, Adam's estimate of v is not yet stable, so big steps can damage the model.
+- **Cosine decay:** after warmup, the learning rate falls along a cosine curve to near zero. Big steps early to explore, small steps late to refine.
+- **Reduce on plateau:** lower the learning rate when the validation loss stops improving.
+
+<ScheduleLab />
+
+Warmup + cosine decay with AdamW is the standard recipe for training LLMs.
+
+<Latihan>
+
+1. Why can't SGD in the example above use a learning rate of 0.05?
+2. A parameter always gets a very small gradient, for example because its feature rarely appears. How does Adam treat it compared with SGD?
+3. Why is warmup especially important for Adam?
+
+<Jawaban>
+
+1. In the y direction, the update is y ← y − η × 100y = (1 − 100η)y. With η = 0.05 the factor is 1 − 5 = −4, so y bounces 4 times further each step and explodes immediately. The stability condition is |1 − 100η| less than 1, which means η below 0.02. The last line of the code output above shows the explosion.
+2. SGD takes a small step in proportion to the gradient, so that parameter barely learns. Adam divides by √v, which is also small, so the step stays a reasonable size. That is why Adam works well for sparse data such as word embeddings.
+3. In the first few steps, v is computed from very few gradients, so its estimate is inaccurate and can be very small. As a result Adam's step (m / √v) can be too large. Warmup keeps the learning rate small until the statistics settle.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.optim} />
+
+</Section>
+
+<Section id="inisialisasi" kicker="Part 5" title="Initialization, normalization, and regularization" short="Init & norm">
+
+<Intinya>A deep network can only be trained if the signals (activations in the forward pass, gradients in the backward pass) stay a reasonable size at every layer. Proper initialization, normalization, and residual connections keep those signals in check. Dropout and weight decay stop the network from memorizing.</Intinya>
+
+### Initialization: a starting point that decides everything
+
+We pass 1,000 samples through 20 layers of 512 neurons each and measure the standard deviation of the activations.
+
+| Initialization + activation | Layer 1 | Layer 5 | Layer 10 | Layer 20 |
+| --- | --- | --- | --- | --- |
+| Normal(0, 0.01) + tanh | 0.216 | 0.00056 | 3.3 × 10⁻⁷ | **1.2 × 10⁻¹³** |
+| Normal(0, 1) + tanh | 0.982 | 0.982 | 0.982 | 0.982, but **90% of neurons saturated** |
+| **Xavier** + tanh | 0.628 | 0.322 | 0.229 | 0.164 |
+| Normal(0, 0.01) + ReLU | 0.132 | 0.00008 | 7.2 × 10⁻⁹ | **7.3 × 10⁻¹⁷** |
+| **He (Kaiming)** + ReLU | 0.825 | 0.764 | 0.765 | 0.730 |
+
+- **Weights too small:** the signal shrinks at every layer until it is practically zero. The gradient vanishes with it.
+- **Weights too large:** with tanh, 90% of neurons saturate at ±1. The standard deviation looks “healthy”, but tanh's derivative there is almost zero, so nothing learns.
+- **Xavier** (for tanh and sigmoid) and **He** (for ReLU) pick the weight scale from the number of inputs to each neuron, so the signal stays stable all the way to layer 20.
+
+<InitLab />
+
+<CodeRunner title="initialization_experiment.py" code={String.raw`
+import numpy as np
+
+rng = np.random.default_rng(0)
+n, d = 500, 256                                  # 500 samples, 256 neurons per layer (text: 1,000 and 512)
+x = rng.normal(size=(n, d))
+
+def check(name, weight_std, activation):
+    h, results = x, []
+    for layer in range(1, 21):                   # 20 layers
+        W = rng.normal(0, weight_std, size=(d, d))
+        h = activation(h @ W)
+        if layer in (1, 5, 10, 20):
+            results.append(f"{h.std():.1e}")
+    saturated = np.mean(np.abs(h) > 0.99) if activation is np.tanh else 0
+    print(f"{name:24s} | std layer 1, 5, 10, 20: {', '.join(results)} | saturated {saturated:.0%}")
+
+relu = lambda z: np.maximum(0, z)
+check("Normal(0, 0.01) + tanh", 0.01, np.tanh)
+check("Normal(0, 1) + tanh", 1.0, np.tanh)
+check("Xavier + tanh", np.sqrt(2 / (d + d)), np.tanh)
+check("Normal(0, 0.01) + ReLU", 0.01, relu)
+check("He + ReLU", np.sqrt(2 / d), relu)
+`} />
+
+The good news: `nn.Linear` and `nn.Conv2d` in PyTorch already use sensible initialization by default.
+
+### Normalization: stabilizing the signal along the way
+
+| | BatchNorm | LayerNorm |
+| --- | --- | --- |
+| Normalizes over | One feature, across all samples in the batch | All features, within one sample |
+| Depends on batch size | Yes, and behaves differently in training and evaluation | No |
+| Used in | CNNs for images | Transformers and LLMs |
+
+Both rescale values to mean 0 and standard deviation 1, then add two learnable parameters (scale γ and shift β), so the network is still free to choose whatever scale suits it best. The effect: more stable training and room for a larger learning rate.
+
+<NormLab />
+
+### Residual connections: a highway for gradients
+
+$$
+\mathbf{h}_{l+1} = \mathbf{h}_l + F(\mathbf{h}_l)
+$$
+
+Instead of learning a complete transformation, each block only learns the **change** to add to its input. The derivative of the “+ **h**ₗ” part is always 1, so the gradient can flow straight from the last layer to the first without shrinking.
+
+<Analogi title="Analogy of manuscript editors">Instead of every editor rewriting the whole manuscript, each editor just adds revision notes on top of the previous version. If one editor is useless, the manuscript stays intact. Residual connections let ResNet go 152 layers deep, and they are a core part of every Transformer block.</Analogi>
+
+### Regularization for neural networks
+
+- **Dropout:** during training, some neurons (for example 20%) are switched off at random at each step. The network is forced not to depend on any single neuron, like a team that keeps working even as members take turns being absent. During evaluation, dropout is turned off.
+- **Weight decay:** the L2 regularization from Module 3, applied through AdamW.
+- **Early stopping:** stop training when the validation loss starts rising, and keep the best weights.
+- **Data augmentation:** for images, create variations of the training data by rotating, cropping, or changing brightness.
+
+<Latihan>
+
+1. Why is a standard deviation of 0.982 in the “Normal(0, 1) + tanh” row actually a sign of trouble?
+2. A Transformer model is trained with batch size 1 because of memory limits. Why is LayerNorm a better fit than BatchNorm here?
+3. Why must dropout be turned off during evaluation?
+
+<Jawaban>
+
+1. tanh can only output values between −1 and 1. A standard deviation close to 1 means almost every value is stuck at −1 or +1, the saturated region. There, tanh's derivative is nearly zero, so gradients cannot flow.
+2. BatchNorm computes the mean and variance across all samples in the batch. With a batch of one sample, the statistics are meaningless (in the lab, every value becomes 0). LayerNorm computes within each sample, so batch size does not affect it.
+3. During evaluation we want stable predictions that use the network's full capacity. With dropout on, predictions for the same input would change randomly. In PyTorch, `model.eval()` turns it off.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.init} />
+
+</Section>
+
+<Section id="cnn" kicker="Part 6" title="CNNs and a quick look at RNNs" short="CNNs">
+
+<Intinya>A CNN slides small filters across the whole image. The same filter is used at every position, so it has far fewer parameters than an ordinary network, and a learned pattern can be recognized wherever it appears.</Intinya>
+
+### Convolution: a flashlight sweeping the image
+
+Imagine sweeping an image with a small 3 × 3 pixel flashlight. At each position, you compute how well that patch of the image matches the pattern you are looking for. The pattern is stored in a **filter** (or kernel), and the “match” is the dot product from Module 1.
+
+**Worked example: detecting a vertical edge.** A 5 × 5 image with a dark left side (0) and a bright right side (1). A 3 × 3 filter has weights −1 in the left column and +1 in the right column.
+
+| Image (every row the same) | Filter (every row the same) |
+| --- | --- |
+| 0 · 0 · 1 · 1 · 1 | −1 · 0 · +1 |
+
+Slide the filter across three horizontal positions:
+
+- Position 1, columns 1–3 (values 0, 0, 1): (−1 × 0 + 0 × 0 + 1 × 1) × 3 rows = **3**
+- Position 2, columns 2–4 (values 0, 1, 1): (−1 × 0 + 0 × 1 + 1 × 1) × 3 = **3**
+- Position 3, columns 3–5 (values 1, 1, 1): (−1 × 1 + 0 × 1 + 1 × 1) × 3 = **0**
+
+The result is a 3 × 3 map where every row is [3, 3, 0]. High values appear exactly where dark changes to bright, and zero where the image is flat. In a CNN, these filter values are **not set by hand** but learned through backpropagation.
+
+<ConvLab />
+
+<CodeRunner title="manual_convolution.py" code={String.raw`
+import numpy as np
+
+image = np.array([[0, 0, 1, 1, 1]] * 5, dtype=float)    # dark left, bright right
+filter_ = np.array([[-1, 0, 1]] * 3, dtype=float)      # vertical edge detector
+
+def convolve(img, k):
+    kh, kw = k.shape
+    out = np.zeros((img.shape[0] - kh + 1, img.shape[1] - kw + 1))
+    for i in range(out.shape[0]):
+        for j in range(out.shape[1]):
+            out[i, j] = np.sum(img[i:i + kh, j:j + kw] * k)   # dot product of patch x filter
+    return out
+
+def max_pool(x, s=2):
+    h, w = x.shape[0] // s, x.shape[1] // s
+    return x[:h * s, :w * s].reshape(h, s, w, s).max(axis=(1, 3))
+
+fmap = convolve(image, filter_)
+print("feature map:\n", fmap)
+print("2x2 max pool of an example 4x4 map:\n", max_pool(np.arange(16).reshape(4, 4)))
+
+# parameter count: dense vs convolution for a 28 x 28 image
+print("dense 784 -> 100         :", 784 * 100 + 100, "parameters")
+print("Conv2d(1, 32, kernel 3)  :", 3 * 3 * 1 * 32 + 32, "parameters")
+print("Conv2d(16, 32, kernel 3) :", 3 * 3 * 16 * 32 + 32, "parameters")
+`} />
+
+### Why are CNNs efficient?
+
+For a 28 × 28 pixel image:
+
+- A dense layer to 100 neurons: 784 × 100 + 100 = **78,500** parameters
+- A convolutional layer with 32 filters of 3 × 3: 3 × 3 × 32 + 32 = **320** parameters
+
+Two properties make this possible. **Parameter sharing:** the same filter is used at every position. **Local connectivity:** each output only looks at a small area. Both match how images work: an edge or a corner looks the same in the top-left corner as in the middle.
+
+### Building a hierarchy of patterns
+
+- **Pooling** (for example 2 × 2 max pooling) takes the largest value from each 2 × 2 area, so the map shrinks to a quarter of its size and the model becomes a little more tolerant of shifts.
+- Early layers detect edges and colors, middle layers combine them into textures and parts (eyes, wheels), and late layers recognize whole objects.
+
+On the digits dataset (8 × 8 images of digits), a small CNN with **6,090** parameters reaches 96.9% validation accuracy, better than an MLP with **17,226** parameters at 96.1%. The code is in Part 7.
+
+### A quick look at RNNs, and why they were replaced
+
+RNNs process sequences (text, signals) one element per step, carrying a *hidden state* like a running note. LSTM and GRU add “gates” to decide what to remember and what to forget.
+
+Two weaknesses got them replaced by the Transformer:
+
+- **Sequential:** step 100 has to wait for step 99, so they are hard to parallelize on a GPU
+- **Weak long-range memory:** information from the start of a long sentence must pass through dozens of steps and fades (vanishing gradient through time)
+
+The Transformer (Module 5) lets every token “see” every other token directly through attention, and everything is computed in parallel.
+
+<Latihan>
+
+1. How many parameters does the layer `nn.Conv2d(16, 32, kernel_size=3)` have? <Cek ans={4640} tol={0.5} unit="parameters" />
+2. An 8 × 8 image goes through `MaxPool2d(2)` twice. What is its final size?
+3. Why are CNNs more efficient than MLPs for images?
+
+<Jawaban>
+
+1. Each filter sees 16 channels × 3 × 3 = 144 weights, and there are 32 filters: 144 × 32 = 4,608, plus 32 biases, for a total of **4,640**.
+2. 8 × 8 → 4 × 4 → **2 × 2**.
+3. A CNN uses the same filter at every position (parameter sharing) and only looks at local areas. It has far fewer parameters, and a pattern learned in one place applies everywhere else. An MLP has to relearn the same pattern for every pixel position.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.cnn} />
+
+</Section>
+
+<Section id="training-loop" kicker="Part 7" title="The PyTorch training loop and how to debug it" short="Training loop">
+
+<Intinya>Every PyTorch training loop has the same four core steps: clear old gradients, forward, backward, update. Around them are important rules: switch between training and evaluation modes, turn off gradients during evaluation, and always run sanity checks before training for long.</Intinya>
+
+### Main components
+
+| Component | Purpose |
+| --- | --- |
+| `Dataset` and `DataLoader` | Serve data in batches, shuffling the order every epoch |
+| `nn.Module` | Defines the model: layers in `__init__`, data flow in `forward` |
+| Loss function | For example `nn.CrossEntropyLoss` for classification (takes logits) |
+| Optimizer | For example `torch.optim.AdamW`, updates weights from `.grad` |
+
+### Full code: an MLP and a CNN for digits
+
+This code needs PyTorch, so run it on your own computer (`pip install torch scikit-learn`).
+
+```python
+"""A standard PyTorch training loop: an MLP and a small CNN for the digits dataset (8x8 images of digits 0-9)."""
+import torch
+from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+from torch import nn
+from torch.utils.data import DataLoader, TensorDataset
+
+torch.manual_seed(0)
+device = "cuda" if torch.cuda.is_available() else "cpu"
+
+# ---------- data ----------
+X, y = load_digits(return_X_y=True)                       # 1,797 images, 64 pixels (0-16)
+X = torch.tensor(X / 16.0, dtype=torch.float32)           # scale to 0-1
+y = torch.tensor(y)
+X_tr, X_va, y_tr, y_va = train_test_split(X, y, test_size=0.2, stratify=y, random_state=0)
+train_dl = DataLoader(TensorDataset(X_tr, y_tr), batch_size=64, shuffle=True)
+val_dl = DataLoader(TensorDataset(X_va, y_va), batch_size=256)
+
+
+# ---------- models ----------
+class MLP(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(64, 128), nn.ReLU(), nn.Dropout(0.2),
+            nn.Linear(128, 64), nn.ReLU(),
+            nn.Linear(64, 10),                            # 10 classes, no softmax (the loss has it)
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.net(x)
+
+
+class SmallCNN(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.features = nn.Sequential(
+            nn.Conv2d(1, 16, kernel_size=3, padding=1), nn.ReLU(),   # 8x8 -> 8x8, 16 filters
+            nn.MaxPool2d(2),                                          # 8x8 -> 4x4
+            nn.Conv2d(16, 32, kernel_size=3, padding=1), nn.ReLU(),  # 4x4 -> 4x4, 32 filters
+            nn.MaxPool2d(2),                                          # 4x4 -> 2x2
+        )
+        self.head = nn.Linear(32 * 2 * 2, 10)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = x.view(-1, 1, 8, 8)                           # (batch, channel, height, width)
+        return self.head(self.features(x).flatten(1))
+
+
+def evaluate(model: nn.Module) -> tuple[float, float]:
+    model.eval()                                          # turn off dropout
+    total_loss, correct = 0.0, 0
+    with torch.no_grad():                                 # no gradients needed for evaluation
+        for xb, yb in val_dl:
+            xb, yb = xb.to(device), yb.to(device)
+            logits = model(xb)
+            total_loss += nn.functional.cross_entropy(logits, yb, reduction="sum").item()
+            correct += (logits.argmax(1) == yb).sum().item()
+    return total_loss / len(val_dl.dataset), correct / len(val_dl.dataset)
+
+
+def train(model: nn.Module, epochs: int = 30) -> None:
+    model.to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+    loss_fn = nn.CrossEntropyLoss()
+    n_param = sum(p.numel() for p in model.parameters())
+    print(f"\n{model.__class__.__name__}: {n_param:,} parameters | initial loss {evaluate(model)[0]:.3f}")
+    for epoch in range(1, epochs + 1):
+        model.train()                                     # turn on dropout
+        for xb, yb in train_dl:
+            xb, yb = xb.to(device), yb.to(device)
+            opt.zero_grad()                               # 1. clear old gradients
+            loss = loss_fn(model(xb), yb)                 # 2. forward + loss
+            loss.backward()                               # 3. backward
+            opt.step()                                    # 4. update weights
+        if epoch % 10 == 0:
+            val_loss, val_acc = evaluate(model)
+            print(f"epoch {epoch:2d} | validation loss {val_loss:.3f} | validation accuracy {val_acc:.1%}")
+
+
+if __name__ == "__main__":
+    train(MLP())
+    train(SmallCNN())
+```
+
+```text
+MLP: 17,226 parameters | initial loss 2.311
+epoch 10 | validation loss 0.222 | validation accuracy 93.6%
+epoch 20 | validation loss 0.141 | validation accuracy 95.8%
+epoch 30 | validation loss 0.131 | validation accuracy 96.1%
+
+SmallCNN: 6,090 parameters | initial loss 2.306
+epoch 10 | validation loss 0.275 | validation accuracy 93.3%
+epoch 20 | validation loss 0.133 | validation accuracy 96.9%
+epoch 30 | validation loss 0.105 | validation accuracy 96.9%
+```
+
+### Four steps that must not be mixed up
+
+1. `opt.zero_grad()` because PyTorch gradients are **accumulated** (remember the `+=` in Part 3)
+2. `loss = loss_fn(model(xb), yb)`
+3. `loss.backward()` to fill `.grad` on every parameter
+4. `opt.step()` to update the weights
+
+Plus two pairs of rules: `model.train()` for training and `model.eval()` for evaluation (for dropout and BatchNorm), and `torch.no_grad()` during evaluation to save memory and run faster.
+
+### A debugging checklist before long training runs
+
+- **Check the initial loss.** For C classes with random predictions, the initial cross-entropy loss should be about ln(C). For 10 classes, ln(10) ≈ 2.303. The results above: 2.311 and 2.306. If the initial loss is far off, something is wrong with the data, the labels, or the last layer.
+- **Overfit one batch.** Train the model on one small batch (for example 32 samples) without dropout. A healthy model can memorize it until the loss is nearly zero. For the MLP above, the loss went from 2.312 to almost 0 in 50 steps. If it cannot, there is a bug in the model, the loss, or the optimizer.
+- **Check shapes at every layer** with `print(x.shape)` in `forward`, or with asserts.
+- **Watch the gradient norm.** Exploding gradients (NaN, very large values) can be held back with `torch.nn.utils.clip_grad_norm_`. Zero gradients in early layers signal vanishing gradients.
+- **Compare training and validation loss** to detect overfitting (Module 3).
+
+In this lab, a training loop with the same pattern runs in your browser. Turn on the classic bugs one at a time, and try the **Check: overfit one batch** mode too.
+
+<TrainLoopLab />
+
+### Saving and loading a model
+
+```python
+torch.save(model.state_dict(), "model.pt")      # save the weights only (recommended)
+
+model = SmallCNN()
+model.load_state_dict(torch.load("model.pt"))
+model.eval()                                    # don't forget this before predicting
+```
+
+<Latihan>
+
+1. The initial loss of your 100-class classification model is 46.2. What do you suspect?
+2. You forgot to call `opt.zero_grad()`. What symptoms would you expect?
+3. Validation accuracy changes every time you run evaluation on the same data. What did you forget to call?
+
+<Jawaban>
+
+1. It should be about ln(100) ≈ 4.6. A loss of 46.2 means the model is very confident in the wrong answer from the start. The usual causes are unscaled inputs (for example pixels 0–255) that make the logits huge, poor initialization, or labels that do not match the output.
+2. Gradients from all previous batches keep piling up, so the update steps get larger and point the wrong way. The loss usually swings wildly or explodes.
+3. `model.eval()`. Dropout is still on, so a random set of neurons is switched off at every evaluation.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.loop} />
+
+</Section>
+
+<Section id="proyek" kicker="Mini-project" title="An MLP with your own autograd" short="Mini-project">
+
+<Intinya>You will finish the mini autograd from Part 3, build `Neuron` and `MLP` classes on top of it, then train it to separate two crescent-shaped classes. There is no PyTorch in this model. PyTorch is only used to prove your gradients are correct.</Intinya>
+
+### Plan
+
+1. Complete the `Value` class with +, ×, power, tanh, and ReLU
+2. Build `Neuron` (dot product + bias + tanh) and `MLP` (a stack of layers)
+3. Check the gradients against PyTorch on one expression
+4. Train a 2–16–16–1 MLP on the `make_moons` dataset with hinge loss and a small L2 regularization
+5. Use a training loop with the same pattern as PyTorch: zero_grad → forward → backward → step
+
+### Code: `mini_autograd.py`
+
+```python
+"""Mini autograd: every number remembers where it came from, then backward() applies the chain rule."""
+import math
+import random
+
+
+class Value:
+    def __init__(self, data: float, _children: tuple = (), _op: str = "") -> None:
+        self.data = data
+        self.grad = 0.0                    # dL/d(this value), filled in by backward
+        self._backward = lambda: None      # how to pass the gradient to the "parents"
+        self._prev = set(_children)
+        self._op = _op
+
+    # ---------- basic operations ----------
+    def __add__(self, other):
+        other = other if isinstance(other, Value) else Value(other)
+        out = Value(self.data + other.data, (self, other), "+")
+
+        def _backward():                   # d(a+b)/da = 1, d(a+b)/db = 1
+            self.grad += out.grad
+            other.grad += out.grad
+        out._backward = _backward
+        return out
+
+    def __mul__(self, other):
+        other = other if isinstance(other, Value) else Value(other)
+        out = Value(self.data * other.data, (self, other), "*")
+
+        def _backward():                   # d(a*b)/da = b, d(a*b)/db = a
+            self.grad += other.data * out.grad
+            other.grad += self.data * out.grad
+        out._backward = _backward
+        return out
+
+    def __pow__(self, k: float):
+        out = Value(self.data ** k, (self,), f"**{k}")
+
+        def _backward():                   # d(a^k)/da = k * a^(k-1)
+            self.grad += k * self.data ** (k - 1) * out.grad
+        out._backward = _backward
+        return out
+
+    def tanh(self):
+        t = math.tanh(self.data)
+        out = Value(t, (self,), "tanh")
+
+        def _backward():                   # d tanh(a)/da = 1 - tanh(a)^2
+            self.grad += (1 - t ** 2) * out.grad
+        out._backward = _backward
+        return out
+
+    def relu(self):
+        out = Value(max(0.0, self.data), (self,), "relu")
+
+        def _backward():                   # 1 if a > 0, otherwise 0
+            self.grad += (self.data > 0) * out.grad
+        out._backward = _backward
+        return out
+
+    # ---------- automatic differentiation ----------
+    def backward(self) -> None:
+        order, visited = [], set()
+
+        def build(v):                      # topological order: children before parents
+            if v not in visited:
+                visited.add(v)
+                for child in v._prev:
+                    build(child)
+                order.append(v)
+        build(self)
+
+        self.grad = 1.0                    # dL/dL = 1
+        for v in reversed(order):          # from the loss back to the inputs
+            v._backward()
+
+    # ---------- conveniences ----------
+    def __neg__(self): return self * -1
+    def __sub__(self, other): return self + (-other)
+    def __radd__(self, other): return self + other
+    def __rmul__(self, other): return self * other
+    def __repr__(self): return f"Value(data={self.data:.4f}, grad={self.grad:.4f})"
+
+
+class Neuron:
+    def __init__(self, n_in: int, activation: bool = True) -> None:
+        self.w = [Value(random.uniform(-1, 1)) for _ in range(n_in)]
+        self.b = Value(0.0)
+        self.activation = activation
+
+    def __call__(self, x):
+        z = sum((wi * xi for wi, xi in zip(self.w, x)), self.b)
+        return z.tanh() if self.activation else z
+
+    def parameters(self):
+        return self.w + [self.b]
+
+
+class MLP:
+    def __init__(self, sizes: list[int]) -> None:
+        self.layers = []
+        for i in range(len(sizes) - 1):
+            last = i == len(sizes) - 2
+            self.layers.append([Neuron(sizes[i], activation=not last) for _ in range(sizes[i + 1])])
+
+    def __call__(self, x):
+        for layer in self.layers:
+            x = [n(x) for n in layer]
+        return x[0] if len(x) == 1 else x
+
+    def parameters(self):
+        return [p for layer in self.layers for n in layer for p in n.parameters()]
+```
+
+### Code: `train_moons.py`
+
+```python
+"""Train your own MLP on the 'moons' dataset, then check its gradients against PyTorch."""
+import random
+
+import numpy as np
+import torch
+from sklearn.datasets import make_moons
+
+from mini_autograd import MLP, Value
+
+# ---------- 1. correctness check: compare gradients with PyTorch ----------
+a, b = Value(2.0), Value(-3.0)
+L = ((a * b + a ** 2).tanh() * b + a).relu()
+L.backward()
+
+ta = torch.tensor(2.0, requires_grad=True)
+tb = torch.tensor(-3.0, requires_grad=True)
+tL = torch.relu(torch.tanh(ta * tb + ta ** 2) * tb + ta)
+tL.backward()
+print(f"from scratch   : L={L.data:.4f}  dL/da={a.grad:.4f}  dL/db={b.grad:.4f}")
+print(f"PyTorch        : L={tL.item():.4f}  dL/da={ta.grad.item():.4f}  dL/db={tb.grad.item():.4f}")
+
+# ---------- 2. train a 2-16-16-1 MLP ----------
+random.seed(0)
+X, y = make_moons(n_samples=100, noise=0.1, random_state=0)
+y = y * 2 - 1                                   # labels -1 or +1
+model = MLP([2, 16, 16, 1])
+print(f"\nNumber of parameters: {len(model.parameters())}")
+
+for step in range(60):
+    scores = [model([Value(xi) for xi in x]) for x in X]
+    # hinge loss: penalize predictions on the wrong side or not confident enough
+    data_loss = sum(((1 + -yi * s).relu() for yi, s in zip(y, scores)), Value(0.0)) * (1 / len(y))
+    reg = sum((p * p for p in model.parameters()), Value(0.0)) * 1e-4   # small L2
+    loss = data_loss + reg
+    accuracy = np.mean([(s.data > 0) == (yi > 0) for yi, s in zip(y, scores)])
+
+    for p in model.parameters():                # zero_grad
+        p.grad = 0.0
+    loss.backward()                             # backward
+    lr = 1.0 - 0.9 * step / 60                  # learning rate decreases slowly
+    for p in model.parameters():                # step
+        p.data -= lr * p.grad
+
+    if step % 10 == 0 or step == 59:
+        print(f"step {step:2d} | loss {loss.data:.4f} | accuracy {accuracy:.0%}")
+```
+
+### Output
+
+```text
+from scratch   : L=4.8921  dL/da=0.7880  dL/db=-1.3879
+PyTorch        : L=4.8921  dL/da=0.7880  dL/db=-1.3879
+
+Number of parameters: 337
+step  0 | loss 0.8763 | accuracy 65%
+step 10 | loss 0.1611 | accuracy 93%
+step 20 | loss 0.0389 | accuracy 100%
+step 30 | loss 0.0279 | accuracy 100%
+step 40 | loss 0.0243 | accuracy 100%
+step 50 | loss 0.0209 | accuracy 100%
+step 59 | loss 0.0200 | accuracy 100%
+```
+
+### Try it in the browser
+
+This version uses only plain Python and numpy: no PyTorch (the reference numbers are in a comment), the crescent data is generated with numpy, and the network is smaller (2–12–12–1, 60 samples, 50 steps) so it finishes in tens of seconds at most.
+
+<CodeRunner title="mini_autograd_browser.py" code={String.raw`
+import math
+import random
+import numpy as np
+
+
+class Value:
+    def __init__(self, data, _children=(), _op=""):
+        self.data = data
+        self.grad = 0.0
+        self._backward = lambda: None
+        self._prev = set(_children)
+        self._op = _op
+
+    def __add__(self, other):
+        other = other if isinstance(other, Value) else Value(other)
+        out = Value(self.data + other.data, (self, other), "+")
+        def _backward():
+            self.grad += out.grad
+            other.grad += out.grad
+        out._backward = _backward
+        return out
+
+    def __mul__(self, other):
+        other = other if isinstance(other, Value) else Value(other)
+        out = Value(self.data * other.data, (self, other), "*")
+        def _backward():
+            self.grad += other.data * out.grad
+            other.grad += self.data * out.grad
+        out._backward = _backward
+        return out
+
+    def __pow__(self, k):
+        out = Value(self.data ** k, (self,), f"**{k}")
+        def _backward():
+            self.grad += k * self.data ** (k - 1) * out.grad
+        out._backward = _backward
+        return out
+
+    def tanh(self):
+        t = math.tanh(self.data)
+        out = Value(t, (self,), "tanh")
+        def _backward():
+            self.grad += (1 - t ** 2) * out.grad
+        out._backward = _backward
+        return out
+
+    def relu(self):
+        out = Value(max(0.0, self.data), (self,), "relu")
+        def _backward():
+            self.grad += (self.data > 0) * out.grad
+        out._backward = _backward
+        return out
+
+    def backward(self):
+        order, visited = [], set()
+        def build(v):
+            if v not in visited:
+                visited.add(v)
+                for child in v._prev:
+                    build(child)
+                order.append(v)
+        build(self)
+        self.grad = 1.0
+        for v in reversed(order):
+            v._backward()
+
+    def __neg__(self): return self * -1
+    def __sub__(self, other): return self + (-other)
+    def __radd__(self, other): return self + other
+    def __rmul__(self, other): return self * other
+
+
+class Neuron:
+    def __init__(self, n_in, activation=True):
+        self.w = [Value(random.uniform(-1, 1)) for _ in range(n_in)]
+        self.b = Value(0.0)
+        self.activation = activation
+    def __call__(self, x):
+        z = sum((wi * xi for wi, xi in zip(self.w, x)), self.b)
+        return z.tanh() if self.activation else z
+    def parameters(self):
+        return self.w + [self.b]
+
+
+class MLP:
+    def __init__(self, sizes):
+        self.layers = [[Neuron(sizes[i], activation=i < len(sizes) - 2) for _ in range(sizes[i + 1])]
+                       for i in range(len(sizes) - 1)]
+    def __call__(self, x):
+        for layer in self.layers:
+            x = [n(x) for n in layer]
+        return x[0] if len(x) == 1 else x
+    def parameters(self):
+        return [p for layer in self.layers for n in layer for p in n.parameters()]
+
+
+# ---------- 1. gradient check (PyTorch values: L=4.8921, dL/da=0.7880, dL/db=-1.3879) ----------
+a, b = Value(2.0), Value(-3.0)
+L = ((a * b + a ** 2).tanh() * b + a).relu()
+L.backward()
+print(f"from scratch   : L={L.data:.4f}  dL/da={a.grad:.4f}  dL/db={b.grad:.4f}")
+
+# ---------- 2. train a small MLP on crescent data (generated with numpy) ----------
+rng = np.random.default_rng(0)
+t = rng.uniform(0, np.pi, 60)
+c = np.arange(60) % 2
+X = np.c_[np.where(c, 1 - np.cos(t), np.cos(t)), np.where(c, 0.5 - np.sin(t), np.sin(t))] + rng.normal(0, 0.1, (60, 2))
+y = c * 2 - 1                                   # labels -1 or +1
+
+random.seed(0)
+model = MLP([2, 12, 12, 1])
+print(f"Number of parameters: {len(model.parameters())}")
+for step in range(50):
+    scores = [model([Value(float(v)) for v in x]) for x in X]
+    loss = sum(((1 + -int(yi) * s).relu() for yi, s in zip(y, scores)), Value(0.0)) * (1 / len(y))
+    accuracy = np.mean([(s.data > 0) == (yi > 0) for yi, s in zip(y, scores)])
+    for p in model.parameters():                # zero_grad
+        p.grad = 0.0
+    loss.backward()                             # backward
+    for p in model.parameters():                # step (SGD)
+        p.data -= (1.0 - 0.9 * step / 50) * p.grad
+    if step % 10 == 0 or step == 49:
+        print(f"step {step:2d} | loss {loss.data:.4f} | accuracy {accuracy:.0%}")
+`} />
+
+### How to read the results
+
+- **Your gradients are correct.** The value and both derivatives match PyTorch exactly, even though the expression involves multiplication, powers, tanh, and ReLU together.
+- **The network really learns.** From 65% accuracy (barely better than guessing) to 100% within 20 steps. The crescent dataset cannot be separated by a straight line, so this is concrete proof of what hidden layers and non-linearity buy you (Part 1).
+- **The 337 parameters** come from (2 × 16 + 16) + (16 × 16 + 16) + (16 × 1 + 1) = 48 + 272 + 17.
+- **The loop is the same as PyTorch.** `p.grad = 0.0` is `zero_grad`, `loss.backward()` is backward, and `p.data -= lr * p.grad` is `opt.step()` for SGD. The slowly decreasing learning rate is a simple learning rate schedule (Part 4).
+- **Slow is normal.** This training takes about 40 seconds because every number is a Python object. PyTorch does the same thing with tensors in milliseconds.
+
+<Latihan title="Challenges (pick at least two)">
+
+1. Add `exp` and `log` operations, then replace hinge loss with binary cross-entropy.
+2. Replace `tanh` in the hidden layers with `relu`. Compare how fast it learns, and count how many neurons “die”.
+3. Implement Momentum in the training loop, then compare the number of steps to reach 100% accuracy.
+4. Rewrite the same model in PyTorch (`nn.Sequential`), then compare the time.
+5. Draw the model's decision boundary over a scatter plot of the moons data with matplotlib.
+
+Put it on GitHub alongside the mini-projects from Modules 1–3. These four repositories tell a strong story: from manual gradient descent to your own autograd.
+
+</Latihan>
+
+</Section>
+
+<Section id="ringkasan" kicker="Wrap-up" title="Summary, common mistakes, and a self-check" short="Summary">
+
+<Intinya>A neural network is a stack of matrix multiplications and non-linear functions trained with backpropagation, which is the chain rule applied automatically by autograd. To train deep networks, we need non-saturating activations, proper initialization, normalization, residual connections, and an adaptive optimizer like AdamW.</Intinya>
+
+### One table to remember
+
+| Concept | In one sentence | Comes back in |
+| --- | --- | --- |
+| Neurons and layers | Dot product + bias + activation; one layer = one matrix multiplication | The feed-forward block in the Transformer (Module 5) |
+| Non-linearity | Without activations, 100 layers equal 1 linear layer | GELU in GPT and BERT |
+| Backpropagation | Gradient from above × local derivative, backward layer by layer | Training every model |
+| Softmax + cross-entropy | Gradient with respect to logits = p − y | LLM next-token prediction (Module 5) |
+| Autograd | A computational graph + the chain rule in topological order | All PyTorch code |
+| Adam / AdamW | Momentum + an adaptive learning rate per parameter | LLM fine-tuning (Module 8) |
+| Warmup + cosine decay | Start slow, go fast in the middle, finish gently | The LLM training recipe |
+| Xavier/He initialization | Keep the signal scale steady across layers | PyTorch defaults |
+| LayerNorm + residual | Stabilize the signal, give gradients a highway | Every Transformer block (Module 5) |
+| Dropout, weight decay | Regularization for neural networks | Training and fine-tuning |
+| CNN | Small filters shared across every position | Computer vision, Vision Transformers |
+
+### Common mistakes
+
+- **Putting a softmax before `nn.CrossEntropyLoss`.** This loss already computes softmax internally. Give it raw logits.
+- **Forgetting `zero_grad()`.** Gradients pile up and training goes haywire.
+- **Forgetting `model.eval()` and `torch.no_grad()` during evaluation.** Results are random and memory is wasted.
+- **A learning rate that is too large.** Symptoms: the loss explodes or turns NaN, or many ReLU neurons die.
+- **Training for hours without sanity checks.** Check that the initial loss ≈ ln(C) and that the model can overfit one batch first.
+- **Unscaled inputs.** Pixels 0–255 make the initial logits huge and training unstable.
+
+### Self-check (interview-style questions)
+
+<Latihan title="Questions">
+
+1. Explain backpropagation without using formulas.
+2. What is the vanishing gradient problem, and name three ways to address it.
+3. What is the difference between Adam and SGD with momentum?
+4. Why does the Transformer use LayerNorm instead of BatchNorm?
+5. Your training loss is falling, but the validation loss has been rising since epoch 5. What do you do?
+
+<Jawaban>
+
+1. Once the model makes a prediction and we compute the error, we want to know how much each weight contributed to that error. We start from the error at the end and move backward layer by layer. Each layer receives its “share of the blame” from the layer after it, multiplies it by how sensitive its output is to its own inputs and weights, and passes the rest on to the layer before it.
+2. The gradient shrinks exponentially as it is multiplied by small derivatives across many layers, so the early layers barely learn. Ways to address it: ReLU or GELU activations, Xavier or He initialization, normalization (BatchNorm or LayerNorm), and residual connections.
+3. Momentum only accumulates the average gradient direction, with one learning rate for all parameters. Adam adds a per-parameter average of the squared gradient and divides the step by it, so each parameter gets its own effective learning rate. Adam also has bias correction for the early steps.
+4. LayerNorm normalizes within each sample, so it does not depend on batch size, behaves the same in training and inference, and suits sequences of varying length. BatchNorm depends on batch statistics, so it struggles with small batches and with generating tokens one at a time.
+5. That is overfitting. Use early stopping and keep the model from the best epoch, add regularization (dropout, weight decay), add data or augmentation, or shrink the model. Also check for data leakage or a distribution difference between the training and validation data.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.akhir} />
+
+### Before moving on to Module 5
+
+<Checklist items={[
+  'I can explain why non-linearity is essential',
+  'I can compute the forward and backward pass for a 2–2–1 network by hand',
+  'I know why the softmax + cross-entropy gradient is p − y',
+  'My mini autograd produces the same gradients as PyTorch',
+  'I can explain Momentum, Adam, AdamW, warmup, and cosine decay',
+  'I know what initialization, LayerNorm, residual connections, and dropout are for',
+  'I can write a complete PyTorch training loop and run the debugging checklist',
+]} />
+
+**Next, Module 5 — NLP & Transformers:** tokenization, embeddings, the attention mechanism with a library analogy, the full Transformer block, and building a character-level mini-GPT from scratch.
+
+</Section>

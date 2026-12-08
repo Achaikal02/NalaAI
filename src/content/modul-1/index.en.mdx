@@ -1,0 +1,762 @@
+import { Section, Intinya, Analogi, Target, Latihan, Jawaban, Cek, Quiz, Checklist } from '../../components/mdx/Blocks'
+import { CodeRunner } from '../../components/mdx/Code'
+import { VectorLab, RatingLab, HouseLab, ShapeLab, TransformLab, DerivativeLab, BackpropLab, GradientDescentLab, LearningRateChart, VariantsLab, OptimizerLab, VarianceLab, NormalLab, BayesLab, MleLab, CrossEntropyLab, LinRegLab } from '../../components/labs'
+import { QUIZ } from './quiz.en'
+import { FourIdeas, Plan } from './parts'
+
+<Section id="pengantar" kicker="Introduction" title="Four ideas, one story" short="Introduction">
+
+Every AI model, from XGBoost to GPT, really uses just four mathematical ideas: **vectors, matrices, derivatives, and probability**. This module covers all four, intuition first and formulas second.
+
+You do not need to be good at calculus. What you need is to understand what happens while a model learns, so you can debug it, choose methods, and answer interview questions with confidence.
+
+<FourIdeas />
+
+### How to use this module
+
+1. Read one section per session, about 30–45 minutes. Do not binge.
+2. Redo the worked numbers by hand or with a calculator. This is what makes the ideas stick.
+3. Play with every **interactive lab**: slide, drag, and guess what will happen before you look.
+4. Press **Run** on the Python code, then change the numbers and watch what changes. Python runs right in your browser; the first load takes a few seconds.
+5. Do the exercises and quiz at the end of each section before opening the answers. Press Ctrl K (or /) at any time to search for a term.
+
+<Target>**Goal for this module:** you can explain gradient descent without notes and write linear regression from scratch with NumPy.</Target>
+
+</Section>
+
+<Section id="vektor" kicker="Part 1" title="Vectors: how computers see data" short="Vectors">
+
+<Intinya>A vector is an ordered list of numbers. In AI, anything a model needs to understand (a customer, a word, an image) must first be turned into a vector.</Intinya>
+
+### Data as vectors
+
+Imagine you are building a movie recommender. Each person rates three genres from 1 to 5: action, romance, horror.
+
+| Person | Action | Romance | Horror | As a vector |
+| --- | ---: | ---: | ---: | --- |
+| Andi | 5 | 1 | 4 | `[5, 1, 4]` |
+| Budi | 4 | 2 | 5 | `[4, 2, 5]` |
+| Citra | 1 | 5 | 1 | `[1, 5, 1]` |
+
+Each person is now a **point in 3-dimensional space**. People with similar taste sit close together. This is the same idea behind *embeddings* in LLMs, except there the dimension can be 768 or 4096 instead of 3.
+
+### Basic operations
+
+- **Addition:** add position by position. [5, 1, 4] + [4, 2, 5] = [9, 3, 9]
+- **Scalar multiplication:** multiply every element by the same number. 2 × [5, 1, 4] = [10, 2, 8]. The direction stays the same; the length doubles.
+- **Norm (vector length):** the distance of the point from the origin (0, 0, 0).
+
+$$
+\lVert \mathbf{a} \rVert_2 = \sqrt{a_1^2 + a_2^2 + \cdots + a_n^2}
+$$
+
+Andi's vector length = √(25 + 1 + 16) = √42 ≈ 6.48. There is also the **L1 norm**, the sum of absolute values: |5| + |1| + |4| = 10. Remember both norms: in Module 3 they come back as L1 (Lasso) and L2 (Ridge) regularization.
+
+### Dot product: measuring “same direction or not”
+
+The dot product multiplies the elements in matching positions, then adds them all up.
+
+$$
+\mathbf{a}\cdot\mathbf{b} = a_1b_1 + a_2b_2 + \cdots + a_nb_n
+$$
+
+- Andi · Budi = (5×4) + (1×2) + (4×5) = 20 + 2 + 20 = **42**
+- Andi · Citra = (5×1) + (1×5) + (4×1) = 5 + 5 + 4 = **14**
+
+A large number means both people like the same things: Andi is more like Budi than Citra. But there is a problem. The dot product also grows when someone simply gives high ratings to everything. The fix is to divide by the lengths of both vectors.
+
+### Cosine similarity: similarity of direction
+
+$$
+\cos(\theta) = \frac{\mathbf{a}\cdot\mathbf{b}}{\lVert\mathbf{a}\rVert\,\lVert\mathbf{b}\rVert}
+$$
+
+The result is always between −1 and 1. A value of 1 means exactly the same direction, 0 means unrelated, and −1 means opposite.
+
+- Andi vs Budi = 42 / (6.48 × 6.71) ≈ **0.97**, very similar
+- Andi vs Citra = 14 / (6.48 × 5.20) ≈ **0.42**, less similar
+
+<Analogi>Cosine similarity only cares where two people are pointing, not how long their arms are. This is the formula a vector database uses to find the most relevant documents in a RAG system (Module 6).</Analogi>
+
+<VectorLab />
+
+### Code
+
+<CodeRunner title="vectors.py" code={String.raw`
+import numpy as np
+
+andi  = np.array([5, 1, 4])
+budi  = np.array([4, 2, 5])
+citra = np.array([1, 5, 1])
+
+def cosine(a, b):
+    return a @ b / (np.linalg.norm(a) * np.linalg.norm(b))
+
+print(andi @ budi)                      # 42   (dot product)
+print(round(np.linalg.norm(andi), 2))   # 6.48
+print(round(cosine(andi, budi), 2))     # 0.97
+print(round(cosine(andi, citra), 2))    # 0.42
+`} />
+
+### A common trap
+
+When features have different scales, for example age (20–60) and salary (5,000,000–50,000,000), salary dominates the distances and dot products. That is why we apply **feature scaling** (standardization or min-max) before using distance-based models such as KNN, SVM, and neural networks. Tree-based models like XGBoost are not affected, because they only compare values against thresholds.
+
+<Latihan>
+
+1. Dina's ratings are [5, 2, 5]. Who is most similar to Dina: Andi, Budi, or Citra? Use cosine similarity, then check with the lab below.
+2. Why is cosine similarity better than the dot product for comparing two documents of very different lengths?
+
+<Jawaban>
+
+1. Budi (≈ 0.994), just ahead of Andi (≈ 0.987), then Citra (≈ 0.52).
+2. A long document has larger word counts, so its dot product grows even if the topic is no more similar. Cosine similarity normalizes length, so only the direction, or topic, is compared.
+
+</Jawaban>
+</Latihan>
+
+<RatingLab />
+
+<Quiz items={QUIZ.vektor} />
+
+</Section>
+
+<Section id="matriks" kicker="Part 2" title="Matrices: processing lots of data at once" short="Matrices">
+
+<Intinya>A matrix is a stack of vectors. Matrix multiplication is many dot products done at once, and it is the operation a GPU runs most often while training a model.</Intinya>
+
+### A matrix as a data table
+
+A data table, such as a CSV file opened in Excel or pandas, is really a matrix. Rows are samples, columns are features. Here are three houses with two features:
+
+| House | Area (m²) | Bedrooms |
+| --- | ---: | ---: |
+| A | 36 | 2 |
+| B | 45 | 2 |
+| C | 70 | 3 |
+
+In math notation, this data is a matrix $X$ of size 3 × 2 (3 rows, 2 columns). In NumPy, `X.shape` returns `(3, 2)`.
+
+### Matrix-vector multiplication = predictions for all data
+
+Suppose our linear model says: price = 8 × area + 50 × bedrooms + 100 (in millions of rupiah). The weights are written as a vector $\mathbf{w} = [8, 50]$ and the bias is $b = 100$.
+
+$$
+\hat{\mathbf{y}} = X\mathbf{w} + b = \begin{bmatrix}36 & 2\\45 & 2\\70 & 3\end{bmatrix}\begin{bmatrix}8\\50\end{bmatrix} + 100
+$$
+
+Each row of $X$ is dot-multiplied with $\mathbf{w}$:
+
+- House A: (36×8) + (2×50) + 100 = 288 + 100 + 100 = **488 million**
+- House B: (45×8) + (2×50) + 100 = 360 + 100 + 100 = **560 million**
+- House C: (70×8) + (3×50) + 100 = 560 + 150 + 100 = **810 million**
+
+One line of code, `X @ w + b`, computes the predictions for all three. Even for a million houses it is still one line, and a GPU computes them in parallel.
+
+<HouseLab />
+
+### The shape rule: the key to debugging
+
+$$
+(m \times n)\cdot(n \times p) = (m \times p)
+$$
+
+The inner numbers must match, and the result takes the outer numbers. The most common PyTorch error, `mat1 and mat2 shapes cannot be multiplied`, means this rule was broken.
+
+<Analogi>Think of an electrical plug. The columns of the left matrix are the holes in the socket, the rows of the right matrix are the prongs of the plug. They have to match, or it will not plug in.</Analogi>
+
+<ShapeLab />
+
+### One neural network layer = one matrix multiplication
+
+$$
+\mathbf{h} = W\mathbf{x} + \mathbf{b}
+$$
+
+If the input has 20 features and the layer has 64 neurons, then $W$ is 64 × 20. Each row of $W$ is one neuron's “pattern detector”, and each neuron computes the dot product between its pattern and the input. A high value means the pattern matches.
+
+So when you write `nn.Linear(20, 64)` in PyTorch, you create a matrix $W$ with 64 × 20 = 1,280 weights plus 64 biases.
+
+Note: when data arrives in batches (rows = samples), the same formula is usually written `X @ W` with $W$ of size 20 × 64. The contents are identical; only the order of writing differs. The code and exercises below use this form.
+
+### A matrix as a transformation
+
+A second way to see it: a matrix is a machine that reshapes space. It can stretch, rotate, or shear points. The first column of the matrix is where the unit vector $\hat{\imath} = (1, 0)$ lands, and the second column is where $\hat{\jmath} = (0, 1)$ lands.
+
+- `[[2, 0], [0, 1]]` stretches the x-axis by 2: the point (1, 1) becomes (2, 1)
+- `[[0, −1], [1, 0]]` rotates 90° counterclockwise: the point (1, 0) becomes (0, 1)
+
+<TransformLab />
+
+A neural network stacks many transformations like these, with non-linear activation functions in between. The goal is to reshape tangled data until the classes are easy to separate. Look at the last preset: a determinant of 0 means the whole plane is flattened into a line, and information is lost. A matrix like that has no inverse.
+
+### Transpose
+
+The transpose ($X^\top$) swaps rows and columns: a 3 × 2 matrix becomes 2 × 3. It is often used to make shapes match for multiplication, for example $QK^\top$ in the Transformer's attention mechanism (Module 5).
+
+### SVD and eigenvectors: the intuition is enough for now
+
+Every matrix can be broken into a few “main directions”, ordered from most to least important. This is called **SVD** (Singular Value Decomposition).
+
+<Analogi>A high-resolution photo can be compressed by keeping only its most dominant patterns, and the result still looks much the same.</Analogi>
+
+This idea shows up in three places:
+
+- **PCA**, to reduce the number of features while keeping the most information
+- **Recommender systems**, through matrix factorization
+- **LoRA** (Module 8): fine-tuning an LLM by updating low-rank matrices, so only a small fraction of the parameters is trained
+
+### Code
+
+<CodeRunner title="matrices.py" code={String.raw`
+import numpy as np
+
+X = np.array([[36, 2],
+              [45, 2],
+              [70, 3]])   # shape (3, 2)
+w = np.array([8, 50])     # shape (2,)
+b = 100
+
+print(X @ w + b)          # [488 560 810]
+print(X.T.shape)          # (2, 3)
+
+# Simulate one layer: 5 samples, 20 features -> 64 neurons
+x_batch = np.random.randn(5, 20)
+W = np.random.randn(20, 64)
+print((x_batch @ W).shape)  # (5, 64)
+
+# Trigger the error yourself: remove the # on the line below
+# print(X @ X)
+`} />
+
+<Latihan>
+
+1. A batch of 32 images, each flattened to 784 pixels, goes into a layer with 128 neurons. What is the shape of the weight matrix, and what is the shape of the output?
+2. Can a 3 × 2 matrix be multiplied by a 3 × 2 matrix? If not, what do you need to do?
+3. House D has an area of 50 m² and 3 bedrooms. What price (in millions) does the model above predict? <Cek ans={650} tol={0.5} unit="million" />
+
+<Jawaban>
+
+1. Input (32, 784) times weights (784, 128) gives output (32, 128). There are 784 × 128 = 100,352 weights, plus 128 biases.
+2. No, because the inner numbers are 2 and 3, which do not match. Transpose one of them: (2 × 3)(3 × 2) = 2 × 2, or (3 × 2)(2 × 3) = 3 × 3.
+3. (50×8) + (3×50) + 100 = 400 + 150 + 100 = 650 million.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.matriks} />
+
+</Section>
+
+<Section id="turunan" kicker="Part 3" title="Derivatives, the chain rule, and gradients" short="Derivatives">
+
+<Intinya>A derivative answers the question “if I nudge this number a little, how much does the result change?”. A model uses this answer to know which way to move each weight so that its error gets smaller.</Intinya>
+
+### Derivative = rate of change
+
+<Analogi>A car's speedometer. The distance you have traveled keeps changing, and the speedometer shows how fast it is changing right now. The speedometer is the derivative of distance.</Analogi>
+
+Example: $f(x) = x^2$. Its derivative is $f'(x) = 2x$.
+
+- At $x = 3$, the slope is 2 × 3 = 6. That means if $x$ moves by +0.001, $f$ rises by about 6 × 0.001 = 0.006.
+- Check by hand: (3.001² − 3²) / 0.001 = (9.006001 − 9) / 0.001 = 6.001. Almost exactly 6.
+
+This kind of check is called a **numerical gradient**. In practice it is used to confirm that a gradient you wrote yourself is correct (*gradient checking*).
+
+<DerivativeLab />
+
+### The derivative rules you will use most
+
+| Function | Derivative | Where it shows up |
+| --- | --- | --- |
+| $c$ (constant) | 0 | A bias that does not depend on x |
+| $x^n$ | $n\,x^{n-1}$ | MSE loss (power 2) |
+| $e^x$ | $e^x$ | Softmax, sigmoid |
+| $\ln x$ | $1/x$ | Cross-entropy loss |
+| $f + g$ | $f' + g'$ | Total loss = sum of per-sample losses |
+
+### Partial derivatives and the gradient
+
+A model has many weights. A partial derivative differentiates with respect to one weight only, treating the others as constants. Example: $f(w_1, w_2) = w_1^2 + 3w_2$
+
+- $\partial f/\partial w_1 = 2w_1$ ($w_2$ is treated as a plain number, so it disappears)
+- $\partial f/\partial w_2 = 3$
+
+The gradient collects all the partial derivatives into one vector:
+
+$$
+\nabla f = \left[\frac{\partial f}{\partial w_1}, \frac{\partial f}{\partial w_2}\right] = [2w_1,\ 3]
+$$
+
+At the point (2, 5), the gradient is [4, 3]. **The gradient always points in the direction of steepest ascent.** Since we want the loss to go down, the model moves the opposite way. That is the heart of Part 4.
+
+### The chain rule: chained effects
+
+<Analogi title="Gears analogy">Gear A turns gear B 2 times faster, and gear B turns gear C 3 times faster. So gear A turns gear C 2 × 3 = 6 times faster. A chained effect is found by **multiplying** the effect of each link.</Analogi>
+
+$$
+\frac{dL}{dw} = \frac{dL}{de}\cdot\frac{de}{dz}\cdot\frac{dz}{dw}
+$$
+
+### A full example: one weight, one data point
+
+A very simple model: prediction = $w \times x$. The data is $x = 2$ with target $y = 10$. The starting weight is $w = 3$. The loss is the squared error: $L = (wx - y)^2$.
+
+**Forward pass**, left to right:
+
+1. z = w × x = 3 × 2 = 6 (prediction)
+2. e = z − y = 6 − 10 = −4 (error)
+3. L = e² = (−4)² = 16 (loss)
+
+**Backward pass**, derivatives right to left:
+
+1. dL/de = 2e = 2 × (−4) = −8
+2. de/dz = 1 (because e = z − y)
+3. dz/dw = x = 2 (because z = w × x)
+4. Multiply them all: dL/dw = −8 × 1 × 2 = **−16**
+
+<BackpropLab />
+
+How to read it: the gradient −16 is negative, which means **increasing w will decrease the loss**. So w should go up. That makes sense, because the prediction 6 is still well below the target 10.
+
+Check with a numerical gradient: if w = 3.01, then L = (6.02 − 10)² = 15.8404. The change is (15.8404 − 16) / 0.01 = −15.96. It matches.
+
+This backward process is called **backpropagation**. A neural network with millions of weights does exactly the same thing: the chain rule is applied from the loss back to every weight.
+
+### Code: let PyTorch compute it
+
+```python
+import torch
+
+w = torch.tensor(3.0, requires_grad=True)
+x, y = 2.0, 10.0
+
+L = (w * x - y) ** 2     # forward
+L.backward()             # backward: automatic chain rule
+
+print(L.item())          # 16.0
+print(w.grad.item())     # -16.0   -> same as the hand calculation
+```
+
+This feature is called **autograd**. PyTorch records every operation during the forward pass, then applies the chain rule when `backward()` is called. In Module 4 you will build a mini autograd yourself. PyTorch is too large to run in the browser, so here is a plain Python version you can run now to compare the hand-derived gradient with the numerical gradient:
+
+<CodeRunner title="gradient_check.py" code={String.raw`
+def loss(w, x=2.0, y=10.0):
+    return (w * x - y) ** 2
+
+def grad_manual(w, x=2.0, y=10.0):
+    e = w * x - y            # forward
+    return 2 * e * 1 * x     # dL/de * de/dz * dz/dw
+
+def grad_numeric(w, h=1e-5):
+    return (loss(w + h) - loss(w - h)) / (2 * h)
+
+for w in [3.0, 4.0, 5.0]:
+    print(f"w = {w}: manual = {grad_manual(w):7.3f} | numeric = {grad_numeric(w):7.3f}")
+`} />
+
+<Latihan>
+
+1. Find the derivative of $f(x) = 3x^2 + 2x$, then evaluate it at $x = 1$. Check with the tangent-line lab (choose 3x² + 2x). <Cek ans={8} />
+2. With the same model (x = 2, y = 10), what is the gradient dL/dw when w = 4? And when w = 5? <Cek ans={-8} unit="w = 4" />
+3. From your answer to question 2, what happens to the gradient as w gets closer to its best value?
+
+<Jawaban>
+
+1. f′(x) = 6x + 2, so f′(1) = 8.
+2. w = 4: z = 8, e = −2, dL/dw = 2 × (−2) × 2 = −8. w = 5: z = 10, e = 0, dL/dw = 0.
+3. The gradient shrinks and becomes 0 exactly at the best point (w = 5). A zero gradient is the sign that we have reached the bottom of the valley. This is why gradient descent steps automatically get shorter near the optimum.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.turunan} />
+
+</Section>
+
+<Section id="gd" kicker="Part 4" title="Gradient descent: walking downhill in the fog" short="Gradient descent">
+
+<Intinya>Gradient descent is how a model learns. Repeat: compute the gradient, then move the weights a little in the opposite direction. Eventually the loss reaches its lowest point.</Intinya>
+
+### The analogy
+
+You are standing on top of a hill covered in thick fog and want to get down to the valley. You cannot see the valley. All you can do is feel the ground around your feet, find the direction that slopes down the most, and take a step that way. Repeat until the ground is flat.
+
+| On the hill | In the model |
+| --- | --- |
+| Altitude | Loss (how wrong the model is) |
+| Your position | Weight values |
+| Slope of the ground | Gradient |
+| Step length | Learning rate (η) |
+
+### The formula is one line
+
+$$
+w_{\text{new}} = w_{\text{old}} - \eta\cdot\frac{dL}{dw}
+$$
+
+That minus sign is what makes the model move away from the uphill direction.
+
+### By hand: continuing the example from Part 3
+
+Our loss is $L(w) = (2w - 10)^2$, with gradient $dL/dw = 8w - 40$. The best answer is $w = 5$ (because 2 × 5 = 10). Start at $w = 0$ with learning rate $\eta = 0.05$.
+
+| Iteration | w | Gradient (8w − 40) | Step (−η × gradient) | New w |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | −40 | +2.00 | 2.00 |
+| 2 | 2.00 | −24 | +1.20 | 3.20 |
+| 3 | 3.20 | −14.4 | +0.72 | 3.92 |
+| 4 | 3.92 | −8.64 | +0.43 | 4.35 |
+| 5 | 4.35 | −5.18 | +0.26 | 4.61 |
+
+Notice two things. First, w keeps getting closer to 5. Second, **the steps shrink on their own** even though the learning rate stays at 0.05. This happens because the gradient gets smaller near the bottom of the valley, exactly as in exercise 3 of Part 3.
+
+<GradientDescentLab />
+
+### Learning rate: the step length that decides everything
+
+<LearningRateChart />
+
+- **Too small:** learning is very slow and needs thousands of iterations.
+- **Just right:** the loss drops quickly and steadily.
+- **Too large:** the steps overshoot the valley and bounce further and further out. The loss goes up instead (it diverges). If your model's loss suddenly becomes `NaN`, the first suspect is a learning rate that is too large.
+
+<Analogi title="Why is 0.25 the limit?">For this loss, the distance to the best answer after one step is $(w - 5)$ times $(1 - 8\eta)$. If the absolute value of that factor is less than 1, the distance shrinks every step. At $\eta = 0.25$ the factor is exactly −1, so w bounces back and forth forever. Above that, the distance grows. The ball lab above shows this factor.</Analogi>
+
+### Three variants: how much data per step?
+
+Analogy: you want to know the favorite food of everyone in a city before opening a food stall.
+
+| Variant | Data per step | Analogy | Behavior |
+| --- | --- | --- | --- |
+| Batch GD | The whole dataset | Survey every resident first, then decide | Accurate but slow and memory-hungry |
+| Stochastic GD (SGD) | 1 sample | Ask one person, decide immediately | Fast but zig-zags |
+| Mini-batch GD | 32–512 samples | Ask a small group each time | The best compromise, the industry standard |
+
+<VariantsLab />
+
+When you write `batch_size=32` in PyTorch or Keras, you are using mini-batch gradient descent.
+
+### Problems in the real world
+
+A neural network's loss is not one smooth valley but a mountain range with many hollows.
+
+- **Local minimum:** a small hollow that is not the lowest point. The model can get stuck there.
+- **Saddle point:** a flat spot shaped like a horse saddle. The gradient is almost zero even though we are not at the bottom.
+- **The modern fix:** optimizers such as Momentum and Adam add “inertia” and a per-weight adaptive learning rate. The details are in Module 4, but you can already see the effect in this lab.
+
+<OptimizerLab />
+
+### Code
+
+<CodeRunner title="gradient_descent.py" code={String.raw`
+w, lr = 0.0, 0.05
+
+for step in range(1, 11):
+    grad = 8 * w - 40        # dL/dw
+    w = w - lr * grad        # update
+    loss = (2 * w - 10) ** 2
+    print(f"step {step:2d} | w = {w:.4f} | loss = {loss:.4f}")
+# step 10 -> w = 4.9698, loss = 0.0036
+# Try changing lr to 0.01, 0.1, 0.25, and 0.3
+`} />
+
+<Latihan>
+
+1. With η = 0.1 and starting from w = 0, compute w after 2 iterations. <Cek ans={4.8} tol={0.001} />
+2. With η = 0.25, compute the first 4 iterations. What is strange?
+3. Why is mini-batch more popular than full batch for a dataset with millions of rows?
+
+<Jawaban>
+
+1. w₁ = 0 − 0.1 × (−40) = 4. w₂ = 4 − 0.1 × (32 − 40) = 4.8. Faster than η = 0.05.
+2. w bounces 0 → 10 → 0 → 10 forever. Each step lands exactly on the opposite side of the valley, then comes back. The loss never goes down. With η slightly above 0.25, the bounces grow and the loss explodes.
+3. The whole dataset may not fit in GPU memory, and a single step takes a long time. Mini-batches give frequent updates with a gradient estimate that is accurate enough, and their small amount of noise actually helps escape local minima.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.gd} />
+
+</Section>
+
+<Section id="prob" kicker="Part 5" title="Probability & statistics: the language of uncertainty" short="Probability">
+
+<Intinya>AI models are never 100% sure. Probability is how we measure that confidence, and the loss functions you use every day (MSE, cross-entropy) actually come from probability.</Intinya>
+
+### Mean, variance, standard deviation
+
+Two classes have the same average exam score: 75.
+
+- **Class A:** 74, 75, 75, 76, very uniform
+- **Class B:** 50, 60, 90, 100, very spread out
+
+The mean alone does not describe the data. **Variance** measures how far the data spreads from its mean, and the **standard deviation** is the square root of the variance, so it has the same units as the data.
+
+$$
+\sigma^2 = \frac{1}{n}\sum_{i=1}^{n}(x_i - \mu)^2
+$$
+
+For Class A, the differences from 75 are −1, 0, 0, 1. The variance is (1 + 0 + 0 + 1) / 4 = 0.5, and the standard deviation is ≈ 0.71. For Class B, the differences are −25, −15, 15, 25. The variance is (625 + 225 + 225 + 625) / 4 = 1,700 / 4 = 425, and the standard deviation is √425 ≈ 20.6.
+
+<VarianceLab />
+
+Where this is used: feature standardization ($z = (x - \mu)/\sigma$), BatchNorm and LayerNorm in neural networks, and anomaly detection (“this value is 3σ from the mean, suspicious”).
+
+### Distributions you need to know
+
+| Distribution | Describes | Appears in AI as |
+| --- | --- | --- |
+| Bernoulli | A single yes/no event | Sigmoid output: P(churn) = 0.8 |
+| Categorical | One choice among many classes | Softmax output: P(cat) = 0.7, P(dog) = 0.2, … |
+| Normal (Gaussian) | Continuous values clustered around the middle | Noise assumption in regression, weight initialization |
+| Uniform | All values equally likely | Random hyperparameter search |
+
+The normal distribution has the **68–95–99.7** rule of thumb: about 68% of the data lies within 1σ of the mean, 95% within 2σ, and 99.7% within 3σ.
+
+<NormalLab />
+
+### Conditional probability and Bayes' theorem
+
+$P(A \mid B)$ reads “the probability of A, given that we know B happened”. Bayes' theorem lets us flip the direction of the condition:
+
+$$
+P(A \mid B) = \frac{P(B \mid A)\cdot P(A)}{P(B)}
+$$
+
+**Fraud detection example.** Only 1% of transactions are fraud. Your model catches 95% of fraud (95% recall), but it also wrongly flags 5% of normal transactions. When the model raises an alarm, what is the probability that the transaction really is fraud?
+
+Most people answer around 95%. Let's calculate with 10,000 transactions to make it easier to picture:
+
+- 100 fraudulent transactions, and 95 of them are detected
+- 9,900 normal transactions, and 5% of them, or 495, are wrongly flagged as fraud
+- Total alarms = 95 + 495 = 590
+- Truly fraud = 95 / 590 ≈ **16%**
+
+<BayesLab />
+
+Only 16%! Not because the model is bad, but because fraud is very rare. This is why, with imbalanced data, you must look at **precision and PR-AUC**, not just accuracy or recall. We go deeper in Module 3.
+
+### Maximum Likelihood Estimation (MLE)
+
+MLE answers the question: **which parameters most plausibly produced the data we see?**
+
+Example: a coin is flipped 10 times and lands heads 7 times. What is this coin's probability of heads? The most plausible guess is p = 0.7, because with p = 0.7 the outcome “7 out of 10” is most likely. That is MLE.
+
+<MleLab />
+
+Now the most important part:
+
+| If we assume… | …then maximizing likelihood is the same as minimizing | Used for |
+| --- | --- | --- |
+| Normally distributed errors | **MSE** (Mean Squared Error) | Regression, for example house prices |
+| Bernoulli or categorical outputs | **Cross-entropy** | Classification, for example churn, fraud, and next-token prediction in LLMs |
+
+So a loss function is not a formula picked at random. Both are MLE written in another form.
+
+### Cross-entropy: punishing confident mistakes
+
+For one sample, cross-entropy = −ln(the probability the model gave to the correct answer).
+
+| Probability for the correct answer | Loss (−ln p) | Meaning |
+| ---: | ---: | --- |
+| 0.9 | 0.11 | Confident and right, small penalty |
+| 0.5 | 0.69 | Unsure |
+| 0.1 | 2.30 | Confident and wrong, big penalty |
+
+<CrossEntropyLab />
+
+The more confident the model is in a wrong answer, the bigger the penalty, and it rises steeply. When an LLM is trained, what gets minimized is the cross-entropy of every next token.
+
+### Code
+
+<CodeRunner title="probability.py" code={String.raw`
+import numpy as np
+
+class_b = np.array([50, 60, 90, 100])
+print(class_b.mean(), class_b.var(), round(class_b.std(), 2))   # 75.0 425.0 20.62
+
+# Bayes: fraud detection
+p_fraud, recall, fpr = 0.01, 0.95, 0.05
+p_alarm = recall * p_fraud + fpr * (1 - p_fraud)
+print(round(recall * p_fraud / p_alarm, 3))           # 0.161
+
+# Cross-entropy
+for p in [0.9, 0.5, 0.1]:
+    print(p, round(-np.log(p), 2))                    # 0.11, 0.69, 2.3
+`} />
+
+<Latihan>
+
+1. A salary feature has a mean of 8 million and a standard deviation of 2 million. What is the z-score for a salary of 14 million? Is it an anomaly? <Cek ans={3} />
+2. In the fraud example, what if the model cuts false alarms to 1% (recall stays at 95%)? What is the precision now, in percent? <Cek ans={49} tol={0.6} unit="%" />
+3. A model gives probability 0.01 to the correct class. Roughly what is the loss, and why is this a problem?
+
+<Jawaban>
+
+1. z = (14 − 8) / 2 = 3. The value is 3σ from the mean, and only about 0.3% of data is that far out, so it is worth flagging as an anomaly.
+2. False alarms = 1% × 9,900 = 99. Precision = 95 / (95 + 99) ≈ 49%. Cutting false positives turns out to matter much more than raising recall.
+3. −ln(0.01) ≈ 4.6. The model is very confident in a wrong answer, so the penalty is large and the gradient pushes hard for a correction.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.prob} />
+
+</Section>
+
+<Section id="proyek" kicker="Mini-project" title="Linear regression from scratch with NumPy" short="Mini-project">
+
+<Intinya>You will build a house price model without scikit-learn, using only NumPy. All five previous parts are used together here, and the result is shown to match the exact mathematical solution.</Intinya>
+
+### The plan
+
+<Plan />
+
+Because we write the rule ourselves (price = 6 × area + 40 × bedrooms + 150, plus noise), we can tell for certain whether the model has learned.
+
+<LinRegLab />
+
+### Full code
+
+<CodeRunner title="linreg_scratch.py" code={String.raw`
+import numpy as np
+
+# 1. Create synthetic data: house price (millions) from area (m2) and bedrooms
+rng = np.random.default_rng(42)
+n = 200
+area = rng.uniform(30, 150, n)
+bedrooms = rng.integers(1, 5, n)
+price = 6 * area + 40 * bedrooms + 150 + rng.normal(0, 30, n)   # "true rule" + noise
+
+X = np.column_stack([area, bedrooms])   # shape (200, 2)
+y = price                               # shape (200,)
+
+# 2. Standardize the features so gradient descent is stable
+mu, sigma = X.mean(axis=0), X.std(axis=0)
+X_std = (X - mu) / sigma
+
+# 3. Initialize the parameters
+w = np.zeros(2)
+b = 0.0
+lr = 0.1
+history = []
+
+# 4. Training loop: forward -> loss -> gradient -> update
+for epoch in range(200):
+    y_pred = X_std @ w + b               # matrix multiplication
+    error = y_pred - y
+    loss = (error ** 2).mean()           # MSE
+
+    grad_w = 2 * X_std.T @ error / n     # derivative of MSE w.r.t. w
+    grad_b = 2 * error.mean()            # derivative of MSE w.r.t. b
+
+    w -= lr * grad_w                     # gradient descent
+    b -= lr * grad_b
+    history.append(loss)
+
+    if epoch % 40 == 0:
+        print(f"epoch {epoch:3d} | MSE = {loss:10.1f}")
+
+# 5. Convert the weights back to the original scale so we can read them
+w_orig = w / sigma
+b_orig = b - (w_orig * mu).sum()
+print(f"\nGradient descent : price = {w_orig[0]:.2f}*area + {w_orig[1]:.2f}*bedrooms + {b_orig:.2f}")
+
+# 6. Compare with the exact solution (least squares)
+X_b = np.column_stack([X, np.ones(n)])
+sol, *_ = np.linalg.lstsq(X_b, y, rcond=None)
+print(f"Least squares    : price = {sol[0]:.2f}*area + {sol[1]:.2f}*bedrooms + {sol[2]:.2f}")
+
+# 7. Predict a new house: 50 m2, 3 bedrooms
+new_house = (np.array([50, 3]) - mu) / sigma
+print(f"\nPrediction for 50 m2, 3 bedrooms: {new_house @ w + b:.0f} million")
+`} />
+
+Expected output: the MSE drops from about 663,799 to about 895, gradient descent and least squares both give 5.96 × area + 40.49 × bedrooms + 153.47, and the prediction for a 50 m², 3-bedroom house is about 573 million.
+
+### How to read the results
+
+- **The model recovers the true rule.** The weights 5.96 and 40.49 are very close to the 6 and 40 we planted. The small difference comes from the random noise.
+- **Gradient descent = least squares.** Two very different methods give exactly the same numbers. This is proof that the loop you wrote is correct.
+- **The MSE stops around 895, not 0.** The noise we added has a standard deviation of 30, and 30² = 900. The model cannot predict random noise, so 895 is the best achievable floor. In practice this floor is called *irreducible error*.
+- The line `grad_w = 2 * X_std.T @ error / n` is the derivative of MSE with respect to all weights at once. The transpose (Part 2) makes the shapes match: (2 × 200) · (200,) = (2,).
+
+<Latihan title="Challenges (pick at least two)">
+
+1. Remove the standardization step and use the raw `X`. What happens to the loss with `lr = 0.1`? What `lr` makes it stable again? Guess with the lab above first, then prove it in code.
+2. Plot `history` with matplotlib. Use a log scale on the y-axis so the decrease is easy to see.
+3. Turn it into mini-batch gradient descent with `batch_size = 32`. Compare the shape of the loss curve with the full-batch version.
+4. Add a third feature, for example distance to the city center, with a negative effect on price. Make sure the model finds its negative weight.
+5. Rewrite the training loop with PyTorch (`requires_grad=True` and `loss.backward()`) in Colab, then check whether the result is the same.
+
+Save this mini-project on GitHub with a short README. It shows that you understand what happens behind `model.fit()`, and it comes up fairly often in interviews.
+
+</Latihan>
+
+</Section>
+
+<Section id="ringkasan" kicker="Wrap-up" title="Summary, common mistakes, and self-check" short="Summary">
+
+<Intinya>A model learns by turning data into vectors, processing them with matrix multiplication, measuring its error with a loss that comes from probability, and then fixing its weights using gradients. That one cycle is repeated millions of times.</Intinya>
+
+### One table to remember
+
+| Concept | One sentence | Comes back in |
+| --- | --- | --- |
+| Vectors & cosine similarity | Data as points, similarity as direction | Embeddings, RAG (Module 6) |
+| Matrix multiplication | Many dot products at once | Every neural network layer (Module 4), attention (Module 5) |
+| Shape rule (m×n)(n×p) | The inner numbers must match | Debugging PyTorch every day |
+| Derivatives & chain rule | Chained effects multiply | Backpropagation (Module 4) |
+| Gradient descent | Step against the gradient | Every training process |
+| Learning rate | Step length | Hyperparameter tuning, fine-tuning (Module 8) |
+| Bayes | Rare events make precision low | Evaluating fraud/churn models (Module 3) |
+| MLE → MSE / cross-entropy | A loss function is probability in disguise | Training regression, classification, LLMs |
+
+### Common mistakes
+
+- **Forgetting feature scaling** before gradient descent or distance-based models. Symptom: the loss jumps around wildly or training is very slow.
+- **A learning rate that is too large.** Symptom: the loss explodes or becomes `NaN`. Lower it 10× and try again.
+- **Misreading the sign of the gradient.** The gradient points uphill, so the weight update always uses a minus sign.
+- **Looking only at accuracy on imbalanced data.** Remember the fraud example: 95% recall gave only 16% precision.
+- **Expecting the loss to reach 0.** There is always noise that cannot be predicted. A loss that is too small on training data can actually be a sign of overfitting.
+
+### Self-check (interview style)
+
+Answer in your own words first, as if explaining to a friend, then open the answers.
+
+<Latihan title="Questions">
+
+1. Explain gradient descent to someone who does not know math.
+2. Why is cosine similarity used for embeddings more often than Euclidean distance?
+3. How is backpropagation related to the chain rule?
+4. Why does classification use cross-entropy instead of MSE?
+5. Your model's loss suddenly becomes `NaN` in epoch 3. What are the first three things you check?
+
+<Jawaban>
+
+1. Picture walking down a foggy hill. You feel for the direction that slopes down the most, take a small step, and repeat until the ground is flat. The altitude is the model's error, and each step is a change to the weights.
+2. Cosine compares only direction, or meaning, and is not affected by vector length. The length of an embedding is often influenced by things like text length or word frequency, which have nothing to do with meaning.
+3. Backpropagation is the chain rule applied systematically from the loss back to every weight. Each layer's gradient is computed by multiplying with the gradient from the layer after it, so all gradients come out of a single backward pass.
+4. Cross-entropy is MLE for probabilistic outputs. It punishes confident wrong predictions hard, and its gradient stays large when the model is very wrong. If MSE is used after a sigmoid, the gradient can become tiny exactly when the model is most wrong, so learning is slow. The cross-entropy lab in Part 5 shows this.
+5. (a) A learning rate that is too large, (b) data containing NaN or extreme values that have not been scaled, (c) a numerically unstable operation, for example log(0) or division by zero in a custom loss.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.akhir} />
+
+### Before moving on to Module 2
+
+<Checklist items={[
+  'I can compute a dot product and cosine similarity by hand',
+  'I can work out the output shape of a product of two matrices',
+  'I can compute the gradient of one weight with the chain rule',
+  'I can explain the effect of a learning rate that is too small and too large',
+  'I understand why precision can be low even when recall is high',
+  'My linear regression mini-project runs and is on GitHub',
+]} />
+
+**Next, Module 2 — Python & CS for AI Engineers:** NumPy vectorization (why loops are slow), a clean project structure, testing, and async for calling LLM APIs in parallel.
+
+</Section>

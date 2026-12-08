@@ -1,0 +1,906 @@
+import { Section, Intinya, Analogi, Target, Latihan, Jawaban, Cek, Quiz, Checklist } from '../../components/mdx/Blocks'
+import { CodeRunner } from '../../components/mdx/Code'
+import { ChooseLab, WarungLab, TradeoffLab, SvdLab, LoraLab, MaskingLab, QuantLab, GpuMemoryLab } from '../../components/labs/modul8'
+import { QUIZ } from './quiz'
+
+<Section id="pengantar" kicker="Pengantar" title="Menyesuaikan model dengan kebutuhanmu" short="Pengantar">
+
+Model pretrained tahu banyak hal secara umum, tapi tidak tahu hal-hal spesifik milikmu: format laporan perusahaanmu, gaya bahasa merekmu, atau istilah teknis di domainmu. Modul ini membahas cara **menyesuaikan model** dengan kebutuhan itu: kapan cukup dengan prompt atau RAG, kapan perlu fine-tuning, bagaimana LoRA membuat fine-tuning jauh lebih murah, dan bagaimana quantization membuat model besar muat di perangkat kecil.
+
+| Pertanyaan | Dibahas di |
+| --- | --- |
+| Kapan memakai prompting, RAG, atau fine-tuning? | Bagian 1 |
+| Apa yang terjadi saat model di-fine-tune, dan kenapa ia bisa "lupa"? | Bagian 2 |
+| Bagaimana LoRA bekerja, dan kenapa ia efisien? | Bagian 3 |
+| Bagaimana model belajar mengikuti instruksi? | Bagian 4 |
+| Bagaimana model besar bisa muat di memori kecil? | Bagian 5 |
+| Berapa memori yang dibutuhkan untuk fine-tuning? | Bagian 6 |
+| Bagaimana mengevaluasi hasil fine-tuning? | Bagian 7 |
+
+### Tentang eksperimen di modul ini
+
+Semua eksperimen dijalankan sungguhan memakai mini-GPT dari Modul 5 (349 ribu parameter) sebagai "model pretrained". Tugas barunya: mempelajari harga 8 menu di sebuah warung, pengetahuan yang sama sekali belum dimiliki model. Skalanya kecil supaya bisa dijalankan di CPU dalam hitungan detik, tapi fenomenanya sama dengan yang terjadi pada LLM sungguhan.
+
+Beberapa lab menjalankan hasilnya langsung di browser: mini-GPT pretrained, dua checkpoint hasil full fine-tuning, dan adapter LoRA berukuran 37 KB yang digabung ke bobot pretrained di browser. Lab quantization meng-quantize ulang mini-GPT di browser setiap kali kamu menggeser slider.
+
+<Target>**Target modul ini:** kamu bisa memilih antara prompting, RAG, dan fine-tuning dengan alasan yang jelas, menulis LoRA dari nol, menghitung kebutuhan memori fine-tuning, dan mencegah model melupakan kemampuan lamanya.</Target>
+
+</Section>
+
+<Section id="pilih" kicker="Bagian 1" title="Prompting, RAG, atau fine-tuning?" short="Memilih teknik">
+
+<Intinya>Ketiga teknik ini menyelesaikan masalah yang berbeda. Prompting mengatur **apa yang diminta**, RAG memberi **pengetahuan** saat dibutuhkan, dan fine-tuning mengubah **perilaku** model secara permanen. Selalu mulai dari yang paling murah, lalu naik hanya kalau terbukti perlu.</Intinya>
+
+<Analogi title="Analogi karyawan baru">
+
+- **Prompting:** memberi briefing yang jelas sebelum setiap tugas
+- **RAG:** memberi akses ke lemari arsip perusahaan, supaya ia bisa mencari informasi terbaru sendiri
+- **Fine-tuning:** mengirimnya pelatihan intensif selama sebulan, sehingga kebiasaan kerjanya berubah
+
+Kamu tidak akan mengirim karyawan ke pelatihan sebulan hanya agar ia tahu harga produk minggu ini. Cukup beri ia daftar harga terbaru.
+
+</Analogi>
+
+### Tabel keputusan
+
+| Kebutuhan | Pilihan utama | Alasan |
+| --- | --- | --- |
+| Format atau nada jawaban tertentu | Prompting dulu, fine-tuning kalau prompt tidak cukup konsisten | Prompt murah dan cepat diubah |
+| Pengetahuan yang sering berubah (harga, kebijakan, stok) | RAG | Cukup perbarui dokumen; ada sitasi |
+| Pengetahuan pribadi yang sangat besar | RAG | Tidak muat di prompt, dan harus bisa diperbarui |
+| Gaya bahasa atau perilaku yang konsisten di ribuan panggilan | Fine-tuning | Prompt panjang di setiap panggilan mahal dan tetap bisa melenceng |
+| Tugas sempit yang sangat sering dijalankan, dengan banyak contoh berlabel | Fine-tuning model kecil | Lebih murah dan lebih cepat daripada model besar + prompt panjang |
+| Bahasa atau istilah domain yang sangat khusus | Fine-tuning (kadang ditambah RAG) | Model perlu "terbiasa" dengan pola bahasanya |
+
+<ChooseLab />
+
+### Kombinasi adalah hal yang biasa
+
+Sistem produksi sering memakai ketiganya sekaligus: model di-fine-tune agar konsisten mengikuti format dan gaya perusahaan, RAG memberi fakta terbaru, dan prompt mengatur detail setiap permintaan.
+
+### Bukti kecil dari eksperimen
+
+Mini-GPT pretrained ditanya "Pembeli bertanya harga bakso. Penjual menjawab ...". Akurasinya **0%** untuk 8 menu, dan loss-nya pada data warung 4,771, sangat tinggi. Model hanya bisa melanjutkan pola yang pernah ia lihat. Pengetahuan baru harus diberikan, entah lewat konteks (RAG) atau lewat training (fine-tuning).
+
+<Latihan>
+
+1. Sebuah bank ingin chatbot-nya selalu menjawab dalam format tiga poin dan bahasa yang sopan, dan menjawab berdasarkan suku bunga terbaru yang berubah setiap bulan. Teknik apa saja yang kamu pakai?
+2. Kenapa fine-tuning bukan cara yang baik untuk mengajarkan harga produk yang berubah setiap minggu?
+3. Sebutkan satu alasan memilih fine-tuning model kecil daripada memakai model besar dengan prompt panjang.
+
+<Jawaban>
+
+1. Prompting untuk format dan nada (fine-tuning kalau prompt tidak cukup konsisten), ditambah RAG untuk suku bunga terbaru. Suku bunga **tidak** dimasukkan lewat fine-tuning, karena akan usang bulan depan.
+2. Setiap perubahan harga menuntut training ulang, yang lambat dan mahal. Model juga tidak bisa menunjukkan sumbernya, dan bisa mencampur harga lama dengan harga baru. RAG cukup memperbarui dokumen.
+3. Biaya dan latency. Untuk tugas sempit yang dijalankan jutaan kali, model kecil yang sudah di-fine-tune bisa jauh lebih murah dan cepat, tanpa perlu mengirim prompt panjang di setiap panggilan.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.pilih} />
+
+</Section>
+
+<Section id="transfer" kicker="Bagian 2" title="Transfer learning dan full fine-tuning" short="Fine-tuning & lupa">
+
+<Intinya>Fine-tuning melanjutkan training model pretrained dengan data baru yang jauh lebih sedikit. Model tidak belajar dari nol, karena ia sudah memahami bahasa. Risikonya adalah *catastrophic forgetting*: kemampuan lama bisa rusak saat model fokus pada data baru. Learning rate yang tepat dan pencampuran data lama adalah penangkal utamanya.</Intinya>
+
+### Transfer learning: tidak mulai dari nol
+
+<Analogi title="Analogi dokter spesialis">Dokter umum yang belajar spesialisasi jantung tidak perlu belajar anatomi dari awal. Ia membangun di atas pengetahuan yang sudah ada.</Analogi>
+
+Itulah yang terjadi pada fine-tuning. Model pretrained sudah tahu ejaan, pola kalimat, dan struktur bahasa. Fine-tuning hanya perlu mengajarkan bagian yang baru.
+
+### Eksperimen: mengajarkan harga warung
+
+Data baru: 300 kalimat seperti "Pembeli bertanya harga sate ayam. Penjual menjawab dua puluh lima ribu." Semua model dilatih 300 langkah, lalu diukur dengan empat cara:
+
+- **Loss baru:** seberapa baik model memprediksi kalimat warung yang belum pernah dilihat
+- **Akurasi harga:** jawaban greedy untuk 8 menu, benar atau salah
+- **Loss lama:** seberapa baik model masih memprediksi kalimat sehari-hari dari korpus aslinya (sebelum fine-tuning: 0,269)
+- **Parameter yang dilatih**
+
+| Metode | Parameter dilatih | Loss baru | Akurasi harga | Loss lama |
+| --- | --- | --- | --- | --- |
+| Tanpa fine-tuning | 0 | 4,771 | 0% | 0,269 |
+| Dari nol (bobot acak) | 348.611 | 0,131 | 100% | **5,556** |
+| Full fine-tuning | 348.611 | **0,118** | 100% | 1,738 |
+| LoRA r = 4 | 18.432 | 0,135 | 100% | 2,449 |
+
+Cara membacanya:
+
+- **Model dari nol** mempelajari harga dengan baik, tapi sama sekali tidak bisa berbahasa di luar data warung: loss lamanya 5,556, lebih buruk daripada menebak acak (ln 35 ≈ 3,56). Data 300 kalimat terlalu sedikit untuk belajar bahasa.
+- **Full fine-tuning** mendapat loss baru terbaik berkat pengetahuan bahasa dari pretraining. Tapi loss lamanya naik dari 0,269 ke 1,738. Model mulai melupakan kalimat sehari-hari.
+- **LoRA** hanya melatih 5,3% parameter dan tetap mencapai akurasi 100%. Di eksperimen ini ia justru lupa lebih banyak, karena dilatih dengan learning rate yang lebih tinggi.
+
+Coba sendiri. Lab berikut menjalankan model pretrained, full fine-tuning, LoRA, dan full fine-tuning dengan replay (dibahas di bawah). Tanya harga, lalu beri awal kalimat sehari-hari seperti "Ani minum". Model yang lupa akan menyelipkan harga ke kalimat biasa.
+
+<WarungLab />
+
+### Belajar lawan lupa: trade-off yang nyata
+
+| Variasi | Akurasi harga | Loss lama |
+| --- | --- | --- |
+| Full FT, lr 1e-3 | 100% | 1,738 |
+| Full FT, lr 3e-4 | 62% | 1,004 |
+| LoRA r = 4, lr 5e-3 | 100% | 2,449 |
+| LoRA r = 4, lr 2e-3 | 62% | 1,946 |
+| LoRA r = 4, lr 1e-3 | 0% | 1,480 |
+| **Full FT, lr 1e-3 + 25% data lama** | **100%** | **0,300** |
+| LoRA r = 4, lr 5e-3 + 25% data lama | 38% | 0,335 |
+
+<TradeoffLab />
+
+Tiga pelajaran penting:
+
+1. **Learning rate menentukan keseimbangan.** Learning rate kecil mengurangi lupa, tapi pengetahuan barunya juga tidak terserap dalam 300 langkah.
+2. **Mencampur data lama (replay) sangat efektif.** Dengan 25% data lama di setiap batch, full fine-tuning tetap 100% akurat dan loss lamanya hanya 0,300, hampir sama dengan sebelum fine-tuning. Model terus "mengulang pelajaran lama" sambil belajar yang baru.
+3. **LoRA bukan jaminan anti-lupa.** Beberapa penelitian melaporkan LoRA cenderung lupa lebih sedikit, tapi juga belajar lebih sedikit. Di eksperimen kecil ini, hasilnya sangat bergantung pada learning rate. Ukur pada kasusmu sendiri.
+
+Replay hanya butuh beberapa baris tambahan di loop training:
+
+```python
+n_lama = int(32 * porsi_lama)                          # misalnya 25% dari batch 32 = 8 contoh
+for _ in range(langkah):
+    xb, yb = batch_dari(latih_B, gen, 32 - n_lama)     # data warung
+    if n_lama:
+        xa, ya = batch_dari(mg.train_data, gen, n_lama)  # data lama (korpus asli)
+        xb, yb = torch.cat([xb, xa]), torch.cat([yb, ya])
+    _, loss = model(xb, yb)
+    opt.zero_grad(); loss.backward(); opt.step()
+```
+
+<Latihan>
+
+1. Kenapa model yang dilatih dari nol dengan 300 kalimat tidak bisa berbahasa dengan baik?
+2. Setelah fine-tuning untuk menjawab pertanyaan hukum, chatbot-mu tidak lagi bisa menulis email dengan baik. Apa nama fenomena ini, dan apa yang akan kamu coba?
+3. Kenapa replay hampir tidak menurunkan akurasi harga untuk full fine-tuning, tapi menurunkannya untuk LoRA dalam 300 langkah?
+
+<Jawaban>
+
+1. Bahasa butuh data yang sangat banyak untuk dipelajari. 300 kalimat dengan pola yang sangat terbatas hanya cukup untuk menghafal pola itu. Model pretrained sudah mempelajari bahasa dari korpus yang jauh lebih besar, sehingga fine-tuning hanya perlu menambahkan sedikit.
+2. **Catastrophic forgetting.** Campurkan data umum (misalnya contoh menulis email) ke data fine-tuning, turunkan learning rate atau jumlah epoch, pertimbangkan metode seperti LoRA, dan selalu evaluasi kemampuan umum setelah fine-tuning, bukan hanya tugas barunya.
+3. Dengan replay, hanya 75% isi setiap batch yang berupa data warung, sehingga sinyal untuk tugas baru lebih sedikit. Full fine-tuning punya kapasitas jauh lebih besar dan tetap sempat menyerapnya dalam 300 langkah. LoRA r = 4 dengan kapasitas kecil butuh lebih banyak langkah untuk mencapai akurasi yang sama.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.transfer} />
+
+</Section>
+
+<Section id="lora" kicker="Bagian 3" title="LoRA dari dalam" short="LoRA">
+
+<Intinya>LoRA (*Low-Rank Adaptation*) membekukan semua bobot asli dan hanya mempelajari "perubahan" dalam bentuk dua matriks kecil, A dan B. Ide dasarnya: perubahan yang dibutuhkan untuk menyesuaikan model ternyata bisa diwakili oleh sedikit arah saja. Hasilnya, parameter yang dilatih turun drastis, memori jauh lebih hemat, dan satu model dasar bisa dipakai bersama banyak adapter.</Intinya>
+
+### Bukti bahwa perubahannya "low-rank"
+
+Kita ambil selisih bobot sebelum dan sesudah full fine-tuning (ΔW), lalu memecahnya dengan SVD (Modul 1). Pertanyaannya: berapa banyak "arah" yang dibutuhkan untuk menangkap sebagian besar perubahan itu?
+
+<SvdLab />
+
+Di semua layer mini-GPT, **4 dari 96 arah** (sekitar 4%) sudah menangkap **22–40%** perubahan. Sebagai pembanding, 4 arah teratas dari matriks acak hanya menangkap 9–15%. Perubahan akibat fine-tuning memang terkumpul di sedikit arah, dan LoRA memanfaatkan sifat ini.
+
+### Rumusnya
+
+$$
+W' = W + \Delta W = W + \frac{\alpha}{r} B A,
+\qquad A \in \mathbb{R}^{r \times d_{\text{in}}}, \quad B \in \mathbb{R}^{d_{\text{out}} \times r}
+$$
+
+- **W** dibekukan, tidak ikut dilatih
+- **A** diinisialisasi acak, **B** diinisialisasi **nol**, sehingga di awal training BA = 0 dan model persis sama dengan aslinya
+- **r** (rank) biasanya kecil, misalnya 4–64
+- **α/r** adalah skala, sehingga mengganti r tidak perlu disertai menyetel ulang learning rate
+
+<Analogi title="Analogi catatan revisi">Daripada mencetak ulang seluruh buku pelajaran (full fine-tuning), kamu menempelkan beberapa lembar catatan revisi di halaman-halaman penting. Buku aslinya tetap utuh, dan catatan yang sama bisa dilepas atau diganti dengan catatan lain.</Analogi>
+
+### Implementasinya hanya belasan baris
+
+```python
+class LoRALinear(nn.Module):
+    def __init__(self, base: nn.Linear, r: int = 4, alpha: float = 8.0) -> None:
+        super().__init__()
+        self.base = base
+        for p in self.base.parameters():
+            p.requires_grad = False                                   # bobot pretrained dibekukan
+        self.A = nn.Parameter(torch.randn(r, base.in_features) / math.sqrt(base.in_features))
+        self.B = nn.Parameter(torch.zeros(base.out_features, r))     # nol: awalnya model tidak berubah
+        self.skala = alpha / r
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.base(x) + (x @ self.A.T @ self.B.T) * self.skala   # W x + (B A) x * skala
+```
+
+Versi NumPy yang bisa kamu jalankan langsung, dengan logika yang sama:
+
+<CodeRunner title="lora_numpy.py" code={String.raw`
+"""LoRA dengan NumPy: bobot asli beku, hanya A dan B yang dilatih."""
+import numpy as np
+
+rng = np.random.default_rng(0)
+d_in, d_out, r, alpha = 96, 288, 4, 8.0
+W = rng.normal(0, 0.1, (d_out, d_in))                  # bobot pretrained (beku)
+A = rng.normal(0, 1, (r, d_in)) / np.sqrt(d_in)        # acak
+B = np.zeros((d_out, r))                               # nol: awalnya model tidak berubah
+skala = alpha / r
+
+
+def lora_forward(x):
+    return x @ W.T + (x @ A.T @ B.T) * skala           # W x + (B A) x * skala
+
+
+x = rng.normal(size=(5, d_in))
+print("awal sama dengan model asli :", np.allclose(lora_forward(x), x @ W.T))
+
+B = rng.normal(size=(d_out, r))                        # pura-pura sudah dilatih
+W_merge = W + B @ A * skala                            # merge: tanpa biaya saat inferensi
+print("setelah merge tetap identik :", np.allclose(lora_forward(x), x @ W_merge.T))
+print("rank perubahan (B A)        :", np.linalg.matrix_rank(B @ A))
+print(f"parameter dilatih: {A.size + B.size:,} dari {W.size:,} ({(A.size + B.size) / W.size:.1%})")
+`} />
+
+```text
+awal sama dengan model asli : True
+setelah merge tetap identik : True
+rank perubahan (B A)        : 4
+parameter dilatih: 1,536 dari 27,648 (5.6%)
+```
+
+Setelah training, BA bisa **digabung** ke W (`merge`), sehingga inferensi sama cepatnya dengan model asli tanpa layer tambahan.
+
+<LoraLab />
+
+### Berapa rank yang dibutuhkan?
+
+LoRA dipasang di keempat layer linear setiap blok (Q/K/V, proyeksi attention, dan kedua layer FFN), lalu dilatih 300 langkah dengan α = 2r:
+
+| Rank | Parameter dilatih | Porsi dari total | Loss baru | Akurasi harga |
+| --- | --- | --- | --- | --- |
+| r = 1 | 4.608 | 1,3% | 0,242 | 0% |
+| **r = 4** | **18.432** | **5,3%** | **0,135** | **100%** |
+| r = 16 | 73.728 | 21,1% | 0,130 | 88% |
+
+Rank 1 terlalu kecil untuk menyimpan 8 pasangan menu dan harga. Rank 4 sudah cukup. Rank 16 tidak lebih baik untuk tugas sekecil ini. Pada LLM sungguhan, rank 8–64 umum dipakai, dan pilihan terbaiknya ditentukan lewat eksperimen.
+
+### Kenapa LoRA sangat penting untuk LLM
+
+- **Memori training jauh lebih kecil.** Gradien dan state Adam hanya disimpan untuk parameter LoRA (Bagian 6).
+- **Penyimpanan hemat.** Adapter LoRA untuk model miliaran parameter biasanya hanya puluhan sampai ratusan MB, bukan belasan GB. Adapter mini-GPT di modul ini hanya 37 KB.
+- **Banyak adapter, satu model dasar.** Satu server bisa memuat satu model dasar dan berganti-ganti adapter untuk klien atau tugas yang berbeda.
+- **QLoRA:** model dasar disimpan dalam 4-bit (Bagian 5), sementara adapter LoRA dilatih dalam presisi lebih tinggi. Teknik ini memungkinkan fine-tuning model besar di satu GPU.
+
+<Latihan>
+
+1. Layer linear berukuran 4.096 × 4.096 dipasangi LoRA dengan r = 8. Berapa parameter yang dilatih? <Cek ans={65536} tol={0.5} />
+2. Kenapa B diinisialisasi nol, bukan acak?
+3. Kamu punya 20 klien yang masing-masing butuh gaya bahasa berbeda. Kenapa LoRA lebih praktis daripada 20 model hasil full fine-tuning?
+
+<Jawaban>
+
+1. A: 8 × 4.096 = 32.768, B: 4.096 × 8 = 32.768, total **65.536** parameter, sekitar **0,39%** dari 16.777.216 parameter layer aslinya.
+2. Supaya BA = 0 di awal, sehingga model yang belum dilatih identik dengan model pretrained. Training dimulai dari titik yang sudah bagus. Kalau keduanya acak, model langsung terganggu sebelum belajar apa pun.
+3. Cukup satu model dasar ditambah 20 adapter kecil, bukan 20 salinan model penuh yang masing-masing berukuran belasan GB. Adapter bisa dimuat dan diganti dengan cepat, dan training setiap adapter jauh lebih murah.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.lora} />
+
+</Section>
+
+<Section id="instruksi" kicker="Bagian 4" title="Instruction tuning dan alignment" short="Instruction tuning">
+
+<Intinya>Model hasil pretraining hanya pandai melanjutkan teks. Supaya bisa mengikuti perintah, model dilatih dengan pasangan instruksi dan jawaban yang baik (instruction tuning atau SFT), lalu sering diselaraskan lagi dengan preferensi manusia. Kualitas data jauh lebih penting daripada jumlahnya.</Intinya>
+
+### Dari "melanjutkan teks" ke "mengikuti perintah"
+
+Model pretrained yang diberi "Tuliskan tiga tips belajar" mungkin melanjutkannya dengan "... dan tiga tips memasak, serta ..." karena di internet daftar pertanyaan sering muncul berurutan. Setelah instruction tuning, model belajar bahwa teks setelah instruksi seharusnya berupa **jawaban** atas instruksi itu.
+
+### Format data
+
+Data instruction tuning berupa pasangan instruksi dan jawaban, sering dalam format percakapan:
+
+```text
+<sistem>Kamu asisten layanan pelanggan TokoKita yang ramah dan ringkas.</sistem>
+<pengguna>Berapa lama batas retur?</pengguna>
+<asisten>Retur bisa diajukan paling lambat 7 hari setelah paket diterima.</asisten>
+```
+
+Setiap model punya *chat template* sendiri, yaitu token khusus yang menandai peran. Saat fine-tuning, gunakan template yang sama persis dengan yang dipakai model.
+
+### Loss masking: hanya belajar dari jawaban
+
+Model tidak perlu belajar "menulis pertanyaan pengguna". Loss hanya dihitung pada token jawaban, dengan memberi label −100 pada token instruksi. Nilai ini otomatis diabaikan oleh `cross_entropy` di PyTorch.
+
+```python
+label = y.clone()
+label[0, : len(instruksi) - 1] = -100            # -100 = diabaikan oleh cross_entropy
+loss = F.cross_entropy(logits.view(-1, logits.size(-1)), label.view(-1), ignore_index=-100)
+```
+
+Logika pelabelannya bisa kamu jalankan tanpa PyTorch:
+
+<CodeRunner title="masking.py" code={String.raw`
+"""Loss masking: label -100 untuk posisi instruksi, sehingga hanya jawaban yang dilatih."""
+instruksi = "Pembeli bertanya harga bakso. Penjual menjawab "
+jawaban = "dua belas ribu."
+teks = instruksi + jawaban
+
+vocab = sorted(set(teks))
+ids = [vocab.index(c) for c in teks]
+x, y = ids[:-1], ids[1:]                          # target = input digeser satu posisi
+
+label = list(y)
+for i in range(len(instruksi) - 1):
+    label[i] = -100                               # -100 diabaikan oleh cross_entropy
+
+print("token target total      :", len(label))
+print("token yang ikut dilatih :", sum(l != -100 for l in label), "(hanya jawaban)")
+print("target yang dilatih     :", "".join(vocab[l] for l in label if l != -100))
+`} />
+
+Dari 61 posisi, hanya 15 karakter jawaban yang menyumbang loss. Seluruh "usaha belajar" model diarahkan ke bagian yang penting.
+
+<MaskingLab />
+
+### Kualitas data adalah segalanya
+
+- **Beberapa ribu contoh berkualitas tinggi** sering lebih efektif daripada ratusan ribu contoh asal-asalan.
+- **Konsistensi:** kalau sebagian contoh menjawab panjang dan sebagian lain pendek tanpa alasan, model akan bingung.
+- **Keberagaman:** sertakan berbagai jenis pertanyaan, termasuk yang harus ditolak.
+- **Bersihkan:** hapus duplikat, jawaban salah, dan data pribadi.
+- **Pisahkan data uji:** pastikan contoh di data uji tidak muncul di data latih (Modul 3).
+
+### Alignment dengan preferensi manusia
+
+Setelah SFT, model bisa diselaraskan lagi supaya lebih membantu, jujur, dan aman:
+
+- **RLHF:** manusia membandingkan beberapa jawaban, lalu dilatih sebuah *reward model* yang meniru penilaian itu. Model kemudian dioptimasi dengan reinforcement learning untuk mendapat reward tinggi.
+- **DPO (Direct Preference Optimization):** langsung belajar dari pasangan "jawaban yang lebih disukai" dan "jawaban yang kurang disukai" tanpa reward model terpisah. Lebih sederhana dan stabil, sehingga banyak dipakai.
+
+### Distilasi: guru besar, murid kecil
+
+Model besar dipakai untuk menghasilkan banyak contoh jawaban berkualitas, lalu model kecil di-fine-tune dengan data itu. Hasilnya model kecil yang murah dan cepat untuk tugas spesifik. Periksa ketentuan penggunaan penyedia model sebelum memakai output-nya untuk melatih model lain.
+
+<Latihan>
+
+1. Kenapa loss masking penting untuk data dengan instruksi yang panjang dan jawaban yang pendek?
+2. Kamu punya 50.000 percakapan layanan pelanggan, tapi 30% jawabannya salah atau tidak sopan. Apa yang kamu lakukan sebelum fine-tuning?
+3. Apa beda SFT dan DPO dari sisi bentuk datanya?
+
+<Jawaban>
+
+1. Tanpa masking, sebagian besar loss berasal dari instruksi, sehingga model sibuk belajar meniru pertanyaan dan sinyal untuk jawabannya menjadi lemah. Dengan masking, seluruh gradien berasal dari bagian yang ingin kita ajarkan.
+2. Saring data: buang atau perbaiki jawaban yang salah dan tidak sopan, hapus duplikat dan data pribadi, lalu pilih subset yang beragam dan berkualitas tinggi. Model akan meniru apa pun yang ada di data, termasuk kesalahan dan ketidaksopanan.
+3. SFT memakai pasangan instruksi dan **satu** jawaban yang benar. DPO memakai instruksi dengan **dua** jawaban, yaitu yang lebih disukai dan yang kurang disukai, sehingga model belajar membedakan mana yang lebih baik.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.instruksi} />
+
+</Section>
+
+<Section id="quantization" kicker="Bagian 5" title="Quantization: model besar di memori kecil" short="Quantization">
+
+<Intinya>Quantization menyimpan bobot dengan angka yang lebih kecil, misalnya bilangan bulat 8-bit atau 4-bit, bukan float 32-bit atau 16-bit. Ukuran model turun 4–8 kali dengan penurunan kualitas yang sering hampir tidak terasa, sampai batas tertentu.</Intinya>
+
+### Cara kerjanya: integer + skala
+
+Untuk setiap baris bobot, cari nilai absolut terbesar, lalu petakan rentang itu ke bilangan bulat −127 sampai 127 (8-bit) atau −7 sampai 7 (4-bit):
+
+$$
+q = \text{round}\!\left(\frac{w}{s}\right), \qquad s = \frac{\max |w|}{2^{b-1} - 1}, \qquad \hat{w} = q \cdot s
+$$
+
+Contoh satu baris [0,42; −1,27; 0,05; 0,88]:
+
+- **Skala 8-bit:** 1,27 / 127 = 0,01
+- **Integer 8-bit:** [42; −127; 5; 88], dikembalikan menjadi [0,42; −1,27; 0,05; 0,88], tepat sama karena kebetulan semua nilainya kelipatan 0,01
+- **Integer 4-bit:** [2; −7; 0; 5], dikembalikan menjadi [0,363; −1,27; 0,0; 0,907]. Mulai terlihat pembulatannya, dan 0,05 hilang menjadi 0
+
+<Analogi title="Analogi jumlah warna foto">Menyimpan foto dengan lebih sedikit warna. Dengan 256 tingkat warna, mata hampir tidak melihat bedanya. Dengan 16 tingkat masih bisa dikenali. Dengan 4 tingkat, gambarnya rusak.</Analogi>
+
+<CodeRunner title="quantize.py" code={String.raw`
+"""Quantization per baris dengan NumPy: integer kecil + satu skala per baris."""
+import numpy as np
+
+
+def quantize(W, bit, per_baris=True):
+    maks_int = 2 ** (bit - 1) - 1                                  # int8: 127, int4: 7
+    maks = np.abs(W).max(axis=1, keepdims=True) if per_baris else np.abs(W).max()
+    skala = maks / maks_int
+    q = np.clip(np.round(W / skala), -maks_int, maks_int)
+    return q.astype(np.int8), skala
+
+
+W = np.array([[0.42, -1.27, 0.05, 0.88]])
+for bit in (8, 4):
+    q, s = quantize(W, bit)
+    print(f"int{bit}: {q[0].tolist()} -> {np.round(q * s, 3)[0].tolist()}")
+
+rng = np.random.default_rng(0)
+M = rng.normal(0, 0.05, (96, 96))
+M[0] *= 20                                                         # satu baris berisi nilai ekstrem
+print("\nbit | galat per baris | galat satu skala")
+for bit in (8, 4, 3, 2):
+    e = [np.abs(M - np.multiply(*quantize(M, bit, pb))).mean() for pb in (True, False)]
+    print(f"{bit:3d} | {e[0]:15.5f} | {e[1]:16.5f}")
+`} />
+
+```text
+int8: [42, -127, 5, 88] -> [0.42, -1.27, 0.05, 0.88]
+int4: [2, -7, 0, 5] -> [0.363, -1.27, 0.0, 0.907]
+
+bit | galat per baris | galat satu skala
+  8 |         0.00030 |          0.00462
+  4 |         0.00548 |          0.04042
+  3 |         0.01307 |          0.04176
+  2 |         0.03720 |          0.04585
+```
+
+Baris pertama matriks sengaja diberi nilai ekstrem. Dengan satu skala untuk seluruh matriks, galatnya jauh lebih besar, karena bobot kecil di baris-baris lain ikut dibulatkan dengan skala yang terlalu kasar.
+
+### Eksperimen pada mini-GPT
+
+Semua bobot dua dimensi di-quantize per baris, lalu loss diukur pada data validasi asli:
+
+| Presisi | Ukuran bobot | Loss validasi |
+| --- | --- | --- |
+| 32-bit (asli) | 1,379 MB | 0,269 |
+| 8-bit | 0,356 MB | 0,269 |
+| 4-bit | 0,183 MB | 0,276 |
+| 2-bit | 0,097 MB | **4,095** |
+
+- **8-bit:** ukuran sekitar seperempat, kualitas tidak berubah sama sekali.
+- **4-bit:** ukuran sekitar sepertujuh, loss hanya naik sedikit (0,269 → 0,276).
+- **2-bit:** model rusak total, loss lebih buruk daripada menebak acak.
+
+<QuantLab />
+
+### Dampaknya untuk LLM sungguhan
+
+Untuk model 7 miliar parameter, bobotnya saja membutuhkan:
+
+| Presisi | Ukuran bobot |
+| --- | --- |
+| 16-bit (fp16 atau bf16) | sekitar 14 GB |
+| 8-bit | sekitar 7 GB |
+| 4-bit | sekitar 3,5 GB |
+
+Dengan 4-bit, model yang tadinya butuh GPU server bisa berjalan di laptop atau GPU konsumen. Belum termasuk memori untuk KV cache dan aktivasi saat inferensi.
+
+### Jenis quantization
+
+- **Post-training quantization (PTQ):** di-quantize setelah training selesai, seperti eksperimen di atas. Metode yang lebih canggih memakai sedikit data kalibrasi untuk memilih skala yang meminimalkan error.
+- **Quantization-aware training (QAT):** efek pembulatan disimulasikan selama training, sehingga model belajar tahan terhadapnya. Lebih mahal, tapi lebih baik untuk bit yang sangat rendah.
+
+<Latihan>
+
+1. Kenapa skala dihitung per baris, bukan satu skala untuk seluruh matriks?
+2. Model 13 miliar parameter ingin dijalankan di GPU 12 GB. Presisi apa yang paling masuk akal, dan kenapa?
+3. Kenapa 2-bit merusak model sedangkan 4-bit tidak?
+
+<Jawaban>
+
+1. Rentang nilai bisa sangat berbeda antar baris. Kalau satu baris punya nilai ekstrem, satu skala global akan membuat nilai-nilai kecil di baris lain dibulatkan menjadi 0 semua. Skala per baris (atau per kelompok kecil) menjaga presisi setiap baris.
+2. **4-bit**: sekitar 13 × 0,5 = 6,5 GB untuk bobot, masih menyisakan ruang untuk KV cache dan aktivasi. 8-bit butuh sekitar 13 GB untuk bobot saja, sehingga tidak muat.
+3. 2-bit hanya punya beberapa tingkat nilai (di eksperimen ini −1, 0, dan 1 dikali skala), sehingga sebagian besar bobot kecil menjadi 0 dan informasinya hilang. 4-bit punya 15 tingkat, cukup untuk mempertahankan pola penting dalam bobot.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.quant} />
+
+</Section>
+
+<Section id="memori" kicker="Bagian 6" title="Menghitung memori dan biaya fine-tuning" short="Memori GPU">
+
+<Intinya>Memori saat training jauh lebih besar daripada ukuran model, karena selain bobot, GPU juga harus menyimpan gradien, state optimizer, dan aktivasi. Inilah alasan full fine-tuning model besar sangat mahal, dan alasan LoRA serta QLoRA begitu populer.</Intinya>
+
+### Anatomi memori full fine-tuning dengan Adam
+
+Perkiraan kasar per parameter dengan *mixed precision* yang umum dipakai:
+
+| Komponen | Byte per parameter |
+| --- | --- |
+| Bobot (16-bit) | 2 |
+| Gradien (16-bit) | 2 |
+| Salinan bobot 32-bit untuk update yang presisi | 4 |
+| State Adam: m dan v (32-bit, Modul 4) | 8 |
+| **Total** | **sekitar 16** |
+
+Untuk model 7 miliar parameter: 7 × 16 = **sekitar 112 GB**, belum termasuk aktivasi yang bergantung pada ukuran batch dan panjang konteks. Jumlah ini melebihi memori satu GPU kelas atas sekalipun.
+
+### LoRA dan QLoRA memangkasnya drastis
+
+| Metode | Bobot dasar | Yang dilatih (gradien + Adam) | Perkiraan total (model 7B) |
+| --- | --- | --- | --- |
+| Full fine-tuning | 16-bit, 14 GB | Semua parameter | sekitar 112 GB + aktivasi |
+| LoRA | 16-bit beku, 14 GB | Hanya adapter (sering < 1%) | sekitar 15–16 GB + aktivasi |
+| QLoRA | 4-bit beku, sekitar 3,5 GB | Hanya adapter | sekitar 5–6 GB + aktivasi |
+
+Angka di tabel adalah perkiraan kasar untuk memahami skala. Kebutuhan sebenarnya bergantung pada implementasi, ukuran batch, dan panjang konteks.
+
+<GpuMemoryLab />
+
+### Trik tambahan untuk menghemat memori
+
+- **Gradient checkpointing:** aktivasi tidak disimpan semuanya, melainkan dihitung ulang saat backward. Menukar waktu komputasi dengan memori.
+- **Gradient accumulation:** beberapa batch kecil dijumlahkan gradiennya sebelum satu kali update, sehingga efeknya setara batch besar tanpa memori besar.
+- **Panjang konteks secukupnya:** memori aktivasi naik seiring panjang urutan.
+
+<Latihan>
+
+1. Berapa perkiraan memori (GB) untuk full fine-tuning model 1 miliar parameter dengan Adam, tanpa aktivasi? <Cek ans={16} tol={0.5} unit="GB" />
+2. Kenapa LoRA menghemat memori jauh lebih banyak daripada sekadar "jumlah parameter yang dilatih lebih sedikit"?
+
+<Jawaban>
+
+1. 1 × 16 = **sekitar 16 GB**, ditambah aktivasi.
+2. Pada full fine-tuning, setiap parameter membutuhkan gradien, salinan 32-bit, dan dua state Adam, total sekitar 14 byte tambahan di luar bobotnya. Dengan LoRA, semua itu hanya dibutuhkan untuk parameter adapter yang jumlahnya sangat kecil. Bobot dasar cukup disimpan sekali tanpa gradien maupun state optimizer.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.memori} />
+
+</Section>
+
+<Section id="evaluasi" kicker="Bagian 7" title="Evaluasi fine-tuning dan praktik baik" short="Evaluasi">
+
+<Intinya>Fine-tuning yang berhasil harus meningkatkan tugas target **tanpa** merusak kemampuan lain yang masih dibutuhkan. Evaluasi selalu mencakup dua sisi: metrik tugas baru dan uji regresi kemampuan umum, persis seperti "akurasi harga" dan "loss lama" di eksperimen modul ini.</Intinya>
+
+### Yang wajib diukur
+
+| Aspek | Contoh pengukuran |
+| --- | --- |
+| Tugas target | Akurasi, F1, atau penilaian manusia pada data uji yang tidak pernah dilihat saat training |
+| Kemampuan umum | Golden set berisi tugas umum yang masih harus bisa dikerjakan (Modul 6) |
+| Format dan perilaku | Persentase output yang valid sesuai skema; penolakan yang tepat |
+| Keamanan | Apakah model jadi lebih mudah menghasilkan konten berbahaya atau membocorkan data latih |
+| Efisiensi | Latency dan biaya per permintaan dibandingkan solusi sebelumnya |
+
+Bandingkan selalu dengan **baseline yang jujur**: model dasar dengan prompt yang baik, dan sistem RAG. Kalau fine-tuning tidak jelas mengungguli keduanya, biaya dan kerumitannya tidak sebanding.
+
+### Resep praktis
+
+1. **Mulai dari data.** Kumpulkan contoh berkualitas, bersihkan, dan sisihkan data uji sejak awal.
+2. **Mulai dari LoRA** dengan rank kecil (8–16) dan learning rate yang umum untuk LoRA. Naikkan hanya kalau hasilnya kurang.
+3. **Sedikit epoch.** Untuk data kecil, 1–3 epoch sering cukup. Pantau loss validasi untuk mendeteksi overfit (Modul 3).
+4. **Campurkan data umum** kalau kemampuan lama harus dipertahankan.
+5. **Evaluasi dua sisi** setiap kali selesai training.
+6. **Beri versi** pada data, adapter, dan konfigurasi, supaya setiap hasil bisa diulang (Modul 2 dan 9).
+
+### Kesalahan yang sering terjadi
+
+- Memakai fine-tuning untuk fakta yang sering berubah
+- Data uji ikut bocor ke data latih, sehingga skor terlihat sempurna
+- Hanya mengevaluasi tugas baru, lalu terkejut karena kemampuan lain rusak
+- Chat template saat training berbeda dengan saat inferensi
+
+<Latihan>
+
+1. Model hasil fine-tuning mendapat akurasi 98% di data uji, tapi pengguna mengeluh jawabannya aneh untuk pertanyaan umum. Apa yang terlewat di evaluasi?
+2. Kenapa model dasar dengan prompt yang baik harus selalu menjadi baseline?
+
+<Jawaban>
+
+1. Uji regresi kemampuan umum. Model mungkin mengalami catastrophic forgetting yang tidak terukur karena evaluasi hanya melihat tugas target. Tambahkan golden set tugas umum, dan pertimbangkan mencampurkan data umum saat training.
+2. Karena prompting jauh lebih murah dan cepat diubah. Kalau model dasar dengan prompt yang baik sudah mendekati hasil fine-tuning, investasi untuk data, training, dan pemeliharaan model khusus tidak sepadan.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.eval} />
+
+</Section>
+
+<Section id="proyek" kicker="Mini-project" title="Mengajarkan pengetahuan baru ke mini-GPT" short="Mini-project">
+
+<Intinya>Kamu akan memakai mini-GPT dari Modul 5 sebagai model pretrained, lalu mengajarinya harga 8 menu warung dengan tiga cara: training dari nol, full fine-tuning, dan LoRA buatan sendiri. Setiap cara diukur dari pengetahuan baru, kemampuan lama, jumlah parameter yang dilatih, dan waktunya.</Intinya>
+
+### Rencana
+
+1. `make_domain.py`: membuat data warung, 300 kalimat latih dan 100 kalimat validasi
+2. `lora.py`: `LoRALinear` dan fungsi untuk memasangnya di setiap blok Transformer
+3. `finetune.py`: melatih ketiga varian dengan langkah yang sama, lalu mengevaluasinya
+
+Butuh file `mini_gpt.py`, `korpus.txt`, dan `mini_gpt.pt` dari mini-project Modul 5, serta PyTorch.
+
+### Kode: `make_domain.py`
+
+```python
+"""Data domain baru: harga makanan di sebuah warung (pengetahuan yang belum dimiliki model pretrained)."""
+import random
+
+HARGA = {
+    "nasi goreng": "lima belas", "sate ayam": "dua puluh lima", "bakso": "dua belas", "soto ayam": "delapan belas",
+    "roti bakar": "sepuluh", "pisang goreng": "lima", "teh manis": "empat", "kopi hitam": "enam",
+}
+NAMA = ["Ani", "Budi", "Citra", "Dimas", "Ibu", "Kakak"]
+
+
+def kalimat(rng: random.Random) -> str:
+    item = rng.choice(list(HARGA))
+    harga = HARGA[item]
+    pola = rng.random()
+    if pola < 0.4:
+        return f"Pembeli bertanya harga {item}. Penjual menjawab {harga} ribu."
+    if pola < 0.7:
+        return f"{rng.choice(NAMA)} membeli {item} seharga {harga} ribu."
+    return f"Di warung itu harga {item} {harga} ribu."
+
+
+if __name__ == "__main__":
+    rng = random.Random(7)
+    with open("domain_latih.txt", "w") as f:
+        f.write("\n".join(kalimat(rng) for _ in range(300)) + "\n")
+    with open("domain_val.txt", "w") as f:
+        f.write("\n".join(kalimat(rng) for _ in range(100)) + "\n")
+    teks = open("domain_latih.txt").read()
+    vocab_lama = set(open("korpus.txt").read())
+    print(len(teks), "karakter latih | karakter baru di luar vocab:", set(teks) - vocab_lama)
+    print(teks[:200])
+```
+
+### Kode: `lora.py`
+
+```python
+"""LoRA dari nol: bobot asli dibekukan, hanya dua matriks kecil A dan B yang dilatih."""
+import math
+
+import torch
+from torch import nn
+
+
+class LoRALinear(nn.Module):
+    def __init__(self, base: nn.Linear, r: int = 4, alpha: float = 8.0) -> None:
+        super().__init__()
+        self.base = base
+        for p in self.base.parameters():
+            p.requires_grad = False                                   # bobot pretrained dibekukan
+        self.A = nn.Parameter(torch.randn(r, base.in_features) / math.sqrt(base.in_features))
+        self.B = nn.Parameter(torch.zeros(base.out_features, r))     # nol: awalnya model tidak berubah
+        self.skala = alpha / r
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.base(x) + (x @ self.A.T @ self.B.T) * self.skala   # W x + (B A) x * skala
+
+    @torch.no_grad()
+    def merge(self) -> nn.Linear:
+        """Gabungkan update ke bobot asli: tidak ada biaya tambahan saat inferensi."""
+        merged = nn.Linear(self.base.in_features, self.base.out_features)
+        merged.weight.copy_(self.base.weight + self.B @ self.A * self.skala)
+        merged.bias.copy_(self.base.bias)
+        return merged
+
+
+def pasang_lora(model: nn.Module, r: int = 4, alpha: float = 8.0) -> nn.Module:
+    """Bekukan seluruh model, lalu ganti layer linear di setiap blok Transformer dengan LoRALinear."""
+    for p in model.parameters():
+        p.requires_grad = False
+    for blok in model.blocks:
+        blok.attn.qkv = LoRALinear(blok.attn.qkv, r, alpha)
+        blok.attn.proj = LoRALinear(blok.attn.proj, r, alpha)
+        blok.ffn[0] = LoRALinear(blok.ffn[0], r, alpha)
+        blok.ffn[2] = LoRALinear(blok.ffn[2], r, alpha)
+    return model
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+    layer = nn.Linear(96, 288)
+    lora = LoRALinear(layer, r=4)
+    x = torch.randn(5, 96)
+    print("awal sama dengan model asli :", torch.allclose(lora(x), layer(x)))
+    with torch.no_grad():
+        lora.B.normal_()                                              # pura-pura sudah dilatih
+    print("setelah merge tetap identik :", torch.allclose(lora(x), lora.merge()(x), atol=1e-5))
+    penuh = layer.weight.numel()
+    kecil = lora.A.numel() + lora.B.numel()
+    print(f"parameter dilatih: {kecil:,} dari {penuh:,} ({kecil / penuh:.1%})")
+```
+
+Output `python lora.py`:
+
+```text
+awal sama dengan model asli : True
+setelah merge tetap identik : True
+parameter dilatih: 1,536 dari 27,648 (5.6%)
+```
+
+### Kode: `finetune.py`
+
+```python
+"""Bandingkan: training dari nol, full fine-tuning, dan LoRA untuk mengajarkan pengetahuan baru (harga warung)."""
+import copy
+import time
+
+import torch
+from torch.nn import functional as F
+
+import mini_gpt as mg
+from lora import pasang_lora
+from make_domain import HARGA
+
+latih_B = torch.tensor(mg.encode(open("domain_latih.txt").read()))
+val_B = torch.tensor(mg.encode(open("domain_val.txt").read()))
+val_A = mg.val_data                                    # data asli (korpus kalimat sehari-hari)
+
+
+def batch_dari(data: torch.Tensor, gen: torch.Generator, n: int = 32):
+    ix = torch.randint(len(data) - mg.BLOCK - 1, (n,), generator=gen)
+    x = torch.stack([data[i:i + mg.BLOCK] for i in ix])
+    y = torch.stack([data[i + 1:i + mg.BLOCK + 1] for i in ix])
+    return x, y
+
+
+@torch.no_grad()
+def loss_pada(model, data: torch.Tensor) -> float:
+    model.eval()
+    gen = torch.Generator().manual_seed(123)          # batch evaluasi yang sama untuk semua model
+    hasil = torch.stack([model(*batch_dari(data, gen))[1] for _ in range(40)]).mean().item()
+    model.train()
+    return hasil
+
+
+@torch.no_grad()
+def akurasi_fakta(model) -> float:
+    model.eval()
+    benar = 0
+    for item, harga in HARGA.items():
+        prompt = f"\nPembeli bertanya harga {item}. Penjual menjawab "
+        idx = torch.tensor([mg.encode(prompt)])
+        for _ in range(20):                            # greedy decoding
+            logits, _ = model(idx[:, -mg.BLOCK:])
+            idx = torch.cat([idx, logits[:, -1].argmax(-1, keepdim=True)], dim=1)
+        jawaban = mg.decode(idx[0, len(prompt):].tolist())
+        benar += jawaban.startswith(f"{harga} ribu")
+    model.train()
+    return benar / len(HARGA)
+
+
+def latih(model, lr: float, langkah: int = 300, seed: int = 0) -> float:
+    gen = torch.Generator().manual_seed(seed)
+    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr, weight_decay=0.0)
+    t0 = time.perf_counter()
+    for _ in range(langkah):
+        _, loss = model(*batch_dari(latih_B, gen))
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    return time.perf_counter() - t0
+
+
+def pretrained():
+    m = mg.MiniGPT()
+    m.load_state_dict(torch.load("mini_gpt.pt"))
+    return m
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+    total = sum(p.numel() for p in pretrained().parameters())
+    print(f"Model pretrained: {total:,} parameter\n")
+
+    base = pretrained()
+    print(f"{'Metode':26s} {'dilatih':>9s} {'loss baru':>10s} {'akurasi harga':>14s} {'loss lama':>10s} {'waktu':>6s}")
+    print(f"{'Tanpa fine-tuning':26s} {0:9,d} {loss_pada(base, val_B):10.3f} {akurasi_fakta(base):14.0%} {loss_pada(base, val_A):10.3f} {'-':>6s}")
+
+    hasil_model = {}
+    for nama, buat, lr in [("Dari nol (acak)", lambda: mg.MiniGPT(), 3e-3),
+                           ("Full fine-tuning", pretrained, 1e-3),
+                           ("LoRA r=4", lambda: pasang_lora(pretrained(), r=4), 5e-3)]:
+        torch.manual_seed(0)
+        m = buat()
+        dilatih = sum(p.numel() for p in m.parameters() if p.requires_grad)
+        dt = latih(m, lr)
+        hasil_model[nama] = m
+        print(f"{nama:26s} {dilatih:9,d} {loss_pada(m, val_B):10.3f} {akurasi_fakta(m):14.0%} {loss_pada(m, val_A):10.3f} {dt:5.0f}s")
+
+    torch.save(hasil_model["Full fine-tuning"].state_dict(), "full_ft.pt")
+```
+
+### Output `finetune.py`
+
+```text
+Model pretrained: 348,611 parameter
+
+Metode                       dilatih  loss baru  akurasi harga  loss lama  waktu
+Tanpa fine-tuning                  0      4.771             0%      0.269      -
+Dari nol (acak)              348,611      0.131           100%      5.556    12s
+Full fine-tuning             348,611      0.118           100%      1.738    12s
+LoRA r=4                      18,432      0.135           100%      2.449    13s
+```
+
+Waktu training diukur di CPU mesin uji modul dan bisa berbeda di komputermu.
+
+### Cara membaca hasilnya
+
+- **Pretraining memberi keuntungan besar.** Full fine-tuning mendapat loss baru terbaik (0,118) dan tetap bisa berbahasa, sedangkan model dari nol kehilangan seluruh kemampuan bahasanya (loss lama 5,556).
+- **LoRA mencapai akurasi yang sama dengan 5,3% parameter.** Pada model sekecil ini waktunya hampir sama, tapi pada LLM sungguhan selisih memori dan penyimpanannya sangat besar (Bagian 6).
+- **Semua metode melupakan sesuatu.** Loss lama naik dari 0,269 menjadi 1,738–2,449. Eksperimen lanjutan di Bagian 2 menunjukkan bahwa mencampur 25% data lama memulihkannya hampir sepenuhnya (0,300) tanpa mengorbankan akurasi full fine-tuning.
+- **Waktu training tidak turun banyak dengan LoRA di sini**, karena forward dan backward tetap melewati seluruh model. Penghematan utama LoRA ada di memori dan ukuran penyimpanan, bukan selalu di kecepatan.
+
+<Latihan title="Tantangan (pilih minimal dua)">
+
+1. Tambahkan opsi replay ke `latih()` dan cari porsi data lama terkecil yang menjaga loss lama di bawah 0,5.
+2. Latih LoRA lebih lama (misalnya 1.000 langkah) dengan replay 25%, lalu cek apakah akurasinya bisa mencapai 100%.
+3. Pasang LoRA hanya di layer attention, atau hanya di FFN, lalu bandingkan hasilnya.
+4. Gabungkan quantization dengan LoRA: quantize model dasar ke 4-bit, lalu latih adapter di atasnya (QLoRA versi mini).
+5. Ubah harga satu menu di data, latih ulang adapter saja, dan amati apakah model "memperbarui" pengetahuannya. Bandingkan dengan solusi RAG.
+
+Simpan di GitHub. Eksperimen yang membandingkan full fine-tuning, LoRA, dan efek replay dengan angka nyata menunjukkan pemahaman yang jauh lebih dalam daripada sekadar menjalankan script fine-tuning.
+
+</Latihan>
+
+</Section>
+
+<Section id="ringkasan" kicker="Penutup" title="Ringkasan, kesalahan umum, dan cek pemahaman" short="Ringkasan">
+
+<Intinya>Pilih teknik adaptasi berdasarkan masalahnya: prompting untuk permintaan, RAG untuk pengetahuan, fine-tuning untuk perilaku. Fine-tuning memanfaatkan pengetahuan pretraining tapi berisiko melupakan kemampuan lama. LoRA membuatnya murah dengan hanya melatih perubahan low-rank, dan quantization membuat model besar muat di memori kecil.</Intinya>
+
+### Satu tabel untuk diingat
+
+| Konsep | Satu kalimat | Akan muncul lagi di |
+| --- | --- | --- |
+| Prompting, RAG, fine-tuning | Permintaan, pengetahuan, perilaku | Desain setiap sistem AI |
+| Transfer learning | Bangun di atas pengetahuan yang sudah ada | Hampir semua proyek ML modern |
+| Catastrophic forgetting | Belajar yang baru bisa merusak yang lama | Evaluasi regresi (Modul 9) |
+| Replay | Campur data lama agar tidak lupa | Continual learning |
+| LoRA | W + (α/r)·BA, dengan W beku | Fine-tuning LLM |
+| Rank r | Kapasitas adapter; mulai kecil | Tuning hyperparameter |
+| Loss masking | Hanya belajar dari jawaban | Instruction tuning |
+| SFT, RLHF, DPO | Ikuti instruksi, lalu ikuti preferensi | Cara LLM asisten dibuat |
+| Quantization | Integer kecil + skala; 4-bit masih aman | Deployment (Modul 9) |
+| 16 byte per parameter | Memori full fine-tuning dengan Adam | Perencanaan infrastruktur |
+
+### Kesalahan umum
+
+- **Fine-tuning untuk fakta yang berubah-ubah.** Pakai RAG.
+- **Hanya mengevaluasi tugas baru.** Selalu uji kemampuan lama.
+- **Learning rate atau jumlah epoch berlebihan** pada data kecil. Overfit dan lupa sekaligus.
+- **Data asal-asalan.** Model meniru semua kesalahan di data.
+- **Chat template yang tidak sama** antara training dan inferensi.
+- **Quantization terlalu agresif tanpa evaluasi.** 4-bit sering aman, 2-bit hampir pasti merusak.
+
+### Cek pemahaman (gaya pertanyaan interview)
+
+<Latihan title="Pertanyaan">
+
+1. Kapan kamu memilih fine-tuning dibanding RAG?
+2. Jelaskan cara kerja LoRA dan kenapa ia efisien.
+3. Apa itu catastrophic forgetting, dan bagaimana mencegahnya?
+4. Kenapa full fine-tuning model 7B butuh lebih dari 100 GB memori?
+5. Apa itu QLoRA?
+
+<Jawaban>
+
+1. Fine-tuning dipilih untuk mengubah perilaku: gaya bahasa, format yang konsisten, tugas sempit yang sangat sering dijalankan, atau domain bahasa khusus, terutama kalau prompt saja tidak cukup konsisten atau terlalu mahal. RAG dipilih untuk pengetahuan, terutama yang sering berubah atau perlu sumber yang bisa dicek. Keduanya sering dikombinasikan.
+2. Bobot asli dibekukan. Untuk setiap layer yang diadaptasi, ditambahkan dua matriks kecil A (r × d_in) dan B (d_out × r), sehingga W' = W + (α/r)·BA. B dimulai dari nol, sehingga model awalnya identik. Efisien karena perubahan yang dibutuhkan untuk adaptasi cenderung low-rank, sehingga parameter yang dilatih sering kurang dari 1%. Gradien dan state optimizer hanya untuk parameter itu, dan adapter bisa digabung ke W saat inferensi.
+3. Model kehilangan kemampuan lama karena bobotnya bergeser untuk tugas baru. Pencegahannya: campur data lama atau umum ke data fine-tuning (replay), learning rate dan jumlah epoch yang wajar, metode parameter-efficient seperti LoRA, serta evaluasi regresi kemampuan umum.
+4. Dengan Adam dan mixed precision, setiap parameter butuh sekitar 16 byte: bobot 16-bit, gradien 16-bit, salinan bobot 32-bit, dan dua state Adam 32-bit. 7 miliar × 16 byte ≈ 112 GB, belum termasuk aktivasi.
+5. Model dasar di-quantize ke 4-bit dan dibekukan, lalu adapter LoRA dilatih dalam presisi lebih tinggi di atasnya. Memori bobot dasar turun sekitar 4 kali dibanding 16-bit, sehingga fine-tuning model besar bisa dilakukan di satu GPU.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.akhir} />
+
+### Sebelum lanjut ke Modul 9
+
+<Checklist items={[
+  'Aku bisa memilih antara prompting, RAG, dan fine-tuning dengan alasan yang jelas',
+  'Aku bisa menjelaskan transfer learning dan catastrophic forgetting',
+  'Aku bisa mencegah forgetting dengan replay dan learning rate yang tepat',
+  'Aku bisa menulis LoRALinear dari nol dan menggabungkannya ke bobot asli',
+  'Aku bisa menjelaskan loss masking, SFT, RLHF, dan DPO',
+  'Aku bisa menghitung ukuran model pada berbagai presisi dan kebutuhan memori fine-tuning',
+  'Mini-project fine-tuning sudah jalan dan kuevaluasi dari dua sisi',
+]} />
+
+**Selanjutnya, Modul 9 — MLOps & Deployment:** menyajikan model lewat API dengan FastAPI, Docker, experiment tracking, model registry, monitoring drift, dan CI/CD.
+
+</Section>

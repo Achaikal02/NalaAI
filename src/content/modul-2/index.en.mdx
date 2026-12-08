@@ -1,0 +1,1095 @@
+import { Section, Intinya, Analogi, Target, Latihan, Jawaban, Cek, Quiz, Checklist } from '../../components/mdx/Blocks'
+import { CodeRunner } from '../../components/mdx/Code'
+import { MemoryLab, BroadcastLab, ShapeBugLab, BigOLab, HashLab, TestLab, AsyncLab, GitLab, GitignoreLab } from '../../components/labs/modul2'
+import { QUIZ } from './quiz.en'
+
+<Section id="pengantar" kicker="Introduction" title="From notebook to code a team can use" short="Introduction">
+
+Module 1 covered *what* happens inside a model. This module covers **how to write AI code that is fast, clean, testable, and ready for a team**. This is the clearest difference between “can build a model in a notebook” and “AI engineer”.
+
+Once you work on a team, whether as an intern or an employee, your code will be read by other people, run on servers, and called thousands of times. Habits that are harmless in a notebook can become big problems there.
+
+| Notebook habit | AI engineer habit | Covered in |
+| --- | --- | --- |
+| A `for` loop over every row of data | NumPy vector operations | Part 1 |
+| Searching for data in a list | Choosing a data structure that fits the job | Part 2 |
+| Code cells with global variables | Functions and classes with type hints | Part 3 |
+| `print()` for debugging | Logging, config, isolated environments | Part 4 |
+| “I think it works” | Automated tests with pytest | Part 5 |
+| Calling an API one request at a time | Async for parallel calls | Part 6 |
+| `final_v2_really_fixed.ipynb` | Git with a clear history | Part 7 |
+
+### How to use this module
+
+1. One section per session, about 30–45 minutes.
+2. Retype the code instead of copy-pasting. Typing makes the patterns stick.
+3. The benchmark numbers in the text come from real runs on the module's test machine. The **Run** button runs the code in your browser, so your numbers will differ, but the pattern is the same.
+4. Do the exercises before opening the answers.
+
+<Target>**Goal for this module:** the linear regression from Module 1 becomes a clean Python package with tests, ready to put on GitHub.</Target>
+
+</Section>
+
+<Section id="numpy" kicker="Part 1" title="NumPy vectorization: why loops are slow" short="Vectorization">
+
+<Intinya>Python loops are slow because each element is processed one at a time with a lot of extra checking. NumPy moves that loop into C code that works on neatly packed memory, so it runs tens of times faster.</Intinya>
+
+### Why are Python loops slow?
+
+When Python runs `total += x * x`, it has to check the type of `x`, look up how to multiply that type, create a new number object, then store it. All of that is repeated **for every element**.
+
+A Python list also does not store numbers directly. It stores addresses pointing to number objects scattered around memory. A NumPy array is the opposite: every number has the same type (for example `float64`) and they sit side by side, so the CPU can process them in one tight C loop, even several numbers at once (SIMD).
+
+<Analogi>A cashier who phones the warehouse for the price of each item one at a time, compared with a cashier whose scanner processes a whole basket at once.</Analogi>
+
+<MemoryLab />
+
+### See for yourself
+
+On the module's test machine, the result is `loop 27.0 ms | numpy 0.80 ms | 34x`. NumPy is **34 times faster** for one million numbers. For heavier operations the gap can be hundreds of times. Now picture that gap multiplied by millions of rows and hundreds of epochs.
+
+<CodeRunner title="benchmark.py" code={String.raw`
+import timeit
+import numpy as np
+
+n = 1_000_000
+data = list(range(n))
+arr = np.arange(n, dtype=np.float64)
+
+def loop_sum_sq():
+    total = 0
+    for x in data:
+        total += x * x
+    return total
+
+t_loop = min(timeit.repeat(loop_sum_sq, number=1, repeat=5))
+t_np = min(timeit.repeat(lambda: (arr * arr).sum(), number=1, repeat=5))
+print(f"loop {t_loop*1000:.1f} ms | numpy {t_np*1000:.2f} ms | {t_loop/t_np:.0f}x")
+`} />
+
+Python in the browser (Pyodide) runs on WebAssembly, so both numbers are usually slower than on a laptop, but NumPy still stays far ahead.
+
+### Loop patterns you can replace
+
+| What you want | Loop version | Vector version |
+| --- | --- | --- |
+| Sum of squares | `for x in data: total += x*x` | `(arr ** 2).sum()` |
+| Count values that meet a condition | `if x > 1_000_000: count += 1` | `(arr > 1_000_000).sum()` |
+| Replace values conditionally | `y = 1 if x > 0 else 0` | `np.where(arr > 0, 1, 0)` |
+| Standardize columns | a loop over columns | `(X - X.mean(0)) / X.std(0)` |
+
+Rule of thumb: if you are writing a `for` loop to walk through the elements of an array, there is almost certainly a vector version.
+
+### Broadcasting: operations between different shapes
+
+You already used it in Module 1 without noticing: `X - mu`, where X has shape (200, 2) and mu has shape (2,). NumPy automatically “stretches” mu across all 200 rows. This feature is called **broadcasting**.
+
+The rule: compare the shapes **from right to left**. Two dimensions are compatible if they are equal or one of them is 1. Missing dimensions count as 1.
+
+| Operation | Result | Note |
+| --- | --- | --- |
+| (200, 2) − (2,) | (200, 2) | Per-column standardization |
+| (3, 1) + (1, 4) | (3, 4) | Every row is paired with every column |
+| (200, 2) + (3,) | Error | 2 and 3 are not equal, and neither is 1 |
+
+<BroadcastLab />
+
+### The most dangerous bug: (n, 1) vs (n,)
+
+<CodeRunner title="shape_bug.py" code={String.raw`
+import numpy as np
+
+y      = np.array([3.0, 5.0, 7.0])          # shape (3,)
+y_pred = np.array([[2.5], [5.5], [6.0]])    # shape (3, 1)
+
+print((y_pred - y).shape)                    # (3, 3)  <- not (3,)!
+print(((y_pred - y) ** 2).mean())            # 5.1667  <- wrong MSE
+print(((y_pred.ravel() - y) ** 2).mean())    # 0.5     <- correct MSE
+`} />
+
+There is no error at all. Broadcasting builds a 3 × 3 matrix (every prediction minus **every** target), and the MSE comes out 10 times larger than it should. The model still “runs”; it just learns the wrong thing.
+
+<ShapeBugLab />
+
+How to prevent it: flatten with `.ravel()` or `.squeeze()`, and write `assert y_pred.shape == y.shape` in key places. PyTorch even prints a dedicated warning for this case in `MSELoss`.
+
+<Latihan>
+
+1. An array `amount` holds transaction amounts. Write one line of code that counts the transactions above 1 million.
+2. What is the resulting shape of (32, 1, 5) + (4, 1)? Check with the broadcasting checker.
+3. A holds m points and B holds n points, both d-dimensional. Compute the Euclidean distance for every pair (an m × n result) without a loop.
+
+<Jawaban>
+
+1. `(amount > 1_000_000).sum()`. The comparison produces an array of True/False, and True counts as 1.
+2. Align from the right: (32, 1, 5) with (–, 4, 1). The result is **(32, 4, 5)**.
+3. `np.sqrt(((A[:, None, :] - B[None, :, :]) ** 2).sum(axis=-1))`. The differences have shape (m, n, d), then summing over the last axis gives (m, n). KNN and clustering use the same pattern.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.numpy} />
+
+</Section>
+
+<Section id="struktur" kicker="Part 2" title="Data structures & Big-O: choosing the right tool" short="Big-O">
+
+<Intinya>Big-O describes how a program's running time grows as its data grows. Choosing the right data structure can turn a job that takes hours into one that takes seconds.</Intinya>
+
+### Big-O with everyday analogies
+
+- **O(1), constant:** opening a numbered locker. Whether there are 10 lockers or 10,000, you go straight to the number.
+- **O(log n), logarithmic:** looking up a word in a dictionary. Open in the middle, throw away the wrong half, repeat.
+- **O(n), linear:** finding one name in an unsorted attendance list. In the worst case, you read all of it.
+- **O(n log n):** sorting data with a good algorithm, such as Python's `sorted()`.
+- **O(n²), quadratic:** every guest at a party shaking hands with every other guest.
+
+<BigOLab />
+
+### Data structures you need to know
+
+| Structure | Good for | Bad for | Example in AI |
+| --- | --- | --- | --- |
+| `list` | Access by index O(1), appending at the end | Searching O(n), inserting at the front O(n) | Data batches, token sequences |
+| `dict` | Lookup, insert, delete by key: O(1) on average | Uses more memory | Tokenizer vocabulary, API result cache |
+| `set` | Membership checks O(1), removing duplicates | No order | User blocklists, deduplication |
+| `collections.deque` | Add and remove at both ends O(1) | Access in the middle O(n) | Sliding windows, bounded chat history |
+| `heapq` | Getting the k largest or smallest | Not for general searching | Top-k most similar documents in RAG |
+
+### Proof: list vs set
+
+With 1 million elements, one `x in list` takes about 4 milliseconds, while `x in set` takes about 0.03 microseconds. That is a gap of more than **100,000 times**. If you check 50,000 user IDs against a blocklist of 1 million IDs, the list version takes about 2–3 minutes, while the set version takes only a few milliseconds.
+
+The secret of `dict` and `set` is **hashing**. Each key is turned into a number (a hash) that points straight to its storage “locker”, so there is no need to read through everything.
+
+<HashLab />
+
+### Big-O explains why LLMs are expensive
+
+The attention mechanism in a Transformer (Module 5) compares every token with **every other token**. Its complexity is O(n²) in the context length. That means doubling the context length makes attention compute go up **4 times**. This is why long contexts are expensive, and why so much research focuses on making attention more efficient.
+
+### Code: patterns you will use often
+
+<CodeRunner title="collections_demo.py" code={String.raw`
+from collections import Counter, deque
+import heapq
+
+# Remove duplicates but keep the order
+print(list(dict.fromkeys(["b", "a", "b", "c", "a"])))   # ['b', 'a', 'c']
+
+# Count word frequencies
+print(Counter("model learns model".split()).most_common(1))   # [('model', 2)]
+
+# Get the 2 documents with the highest similarity scores
+scores = {"doc1": 0.82, "doc2": 0.35, "doc3": 0.91, "doc4": 0.67}
+print(heapq.nlargest(2, scores.items(), key=lambda kv: kv[1]))
+# [('doc3', 0.91), ('doc1', 0.82)]
+
+# A chat history that keeps only the last 3 messages
+history = deque(maxlen=3)
+for message in ["hello", "check my order", "status?", "thank you"]:
+    history.append(message)
+print(list(history))   # ['check my order', 'status?', 'thank you']
+`} />
+
+<Latihan>
+
+1. This code is extremely slow: `result = [u for u in user_ids if u in blocklist]`, where `blocklist` is a list of 1 million IDs. Why, and how do you fix it in one line?
+2. A model's context length goes up from 4,000 to 16,000 tokens. Roughly how many times more does attention cost? <Cek ans={16} unit="times" />
+3. You compute the cosine similarity between every pair of n documents, each a d-dimensional vector. What is the complexity?
+
+<Jawaban>
+
+1. Each `u in blocklist` is an O(n) search through a list, repeated for every user. Turn it into a set first: `blocklist = set(blocklist)`. Every check becomes O(1).
+2. The context grows 4 times, so attention grows about 4² = **16 times**.
+3. There are about n² pairs, and each pair needs d multiplications. The complexity is **O(n² · d)**. This is why vector databases use special indexes (for example HNSW) instead of comparing everything.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.struktur} />
+
+</Section>
+
+<Section id="kode-rapi" kicker="Part 3" title="From notebook to clean code: functions, classes, type hints" short="Clean code">
+
+<Intinya>Good code can be reused, tested, and still understood by you three months from now. The recipe: split it into functions that each do one job, keep a model's “state” inside a class, and label the type of every input and output.</Intinya>
+
+### Functions: one job, no global variables
+
+Notebook code often depends on variables created in other cells. The result changes depending on the order in which the cells were run.
+
+```python
+# Hard to test: depends on X, w, b created who knows where
+def compute_loss():
+    return ((X @ w + b - y) ** 2).mean()
+
+# Easy to test: everything it needs comes in through parameters
+def mse(y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    return float(((y_true - y_pred) ** 2).mean())
+```
+
+The second version can be tested with small numbers (`mse(np.array([1, 2]), np.array([1, 4]))` must be 2.0) and can be used in any project.
+
+### Classes: when there is “state” to remember
+
+A model has weights that are learned during training and then used for prediction. Data and behavior that belong together like this fit naturally in a class. Follow the scikit-learn conventions, because almost every ML engineer already knows them:
+
+- `fit(X, y)` trains the model and returns `self`, so you can write `model.fit(X, y).predict(X_new)`
+- `predict(X)` returns predictions
+- learned attributes end with an underscore: `weights_`, `history_`
+
+```python
+class LinearRegressionGD:
+    def __init__(self, config: TrainConfig | None = None) -> None:
+        self.config = config or TrainConfig()
+        self.weights_: np.ndarray | None = None
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "LinearRegressionGD":
+        ...                     # the training loop from Module 1
+        return self
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        if self.weights_ is None:
+            raise RuntimeError("Model is not fitted yet. Call fit() first.")
+        return X @ self.weights_ + self.bias_
+```
+
+The full version is in the mini-project.
+
+### Dataclasses, type hints, and input validation
+
+A dataclass gathers all the hyperparameters in one place. `frozen=True` makes the config impossible to change once created, so there is no more “the learning rate changed halfway through”.
+
+Type hints such as `def make_house_data(n: int = 200, seed: int = 42) -> tuple[np.ndarray, np.ndarray]` tell other people a function's inputs and outputs from its first line alone. Editors like VS Code use them for autocomplete, and **mypy** can find bugs before the code even runs.
+
+Input validation stops the (n, 1) bug from Part 1 at the door. An error with a clear message on the first line is far cheaper than a model that silently learns from the wrong data. Run it, then try changing things:
+
+<CodeRunner title="config_and_validation.py" code={String.raw`
+from dataclasses import dataclass, FrozenInstanceError
+import numpy as np
+
+@dataclass(frozen=True)
+class TrainConfig:
+    learning_rate: float = 0.1
+    epochs: int = 200
+    seed: int = 42
+
+config = TrainConfig(learning_rate=0.05)
+print(config)   # TrainConfig(learning_rate=0.05, epochs=200, seed=42)
+
+try:
+    config.learning_rate = 0.5          # try changing it halfway through
+except FrozenInstanceError as e:
+    print("rejected:", type(e).__name__)
+
+def validate(X: np.ndarray, y: np.ndarray) -> None:
+    if y.ndim != 1 or len(y) != len(X):
+        raise ValueError(f"y must be 1-dimensional with length {len(X)}, got {y.shape}")
+
+X = np.zeros((200, 2))
+validate(X, np.zeros(200))              # passes
+try:
+    validate(X, np.zeros((200, 1)))     # the (n, 1) bug is caught
+except ValueError as e:
+    print("ValueError:", e)
+`} />
+
+<Latihan>
+
+1. Name two problems with the first version of `compute_loss()` above.
+2. Write a `RAGConfig` dataclass for a RAG system with these fields: chunk size (default 500), overlap (default 50), number of documents to retrieve (default 4), and the embedding model name.
+
+<Jawaban>
+
+1. (a) It depends on global variables, so its result changes with whatever the notebook happens to contain. (b) It cannot be tested or reused with other data without changing the globals. Bonus: there are no type hints, so it is not clear what it returns.
+2. For example:
+
+```python
+@dataclass(frozen=True)
+class RAGConfig:
+    embedding_model: str
+    chunk_size: int = 500
+    chunk_overlap: int = 50
+    top_k: int = 4
+```
+
+Fields without default values must come first.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.kode} />
+
+</Section>
+
+<Section id="proyek-struktur" kicker="Part 4" title="Project structure, environments, and logging" short="Project structure">
+
+<Intinya>A good project can be run by someone else with three commands, without asking “which version of this library?” or “where do I put the API key?”.</Intinya>
+
+### A common folder structure
+
+```text
+linreg-scratch/
+├── pyproject.toml        # project name, dependencies, tool configuration
+├── README.md             # how to install, how to use, results
+├── .gitignore
+├── src/
+│   └── linreg/           # main code (the package)
+│       ├── __init__.py
+│       ├── config.py
+│       ├── data.py
+│       └── model.py
+├── scripts/
+│   └── train.py          # entry point for running training
+├── tests/
+│   └── test_model.py
+└── notebooks/            # exploration is fine, but the main logic lives in src/
+```
+
+The principle: **notebooks for exploration, `src/` for reusable code**. When you start copy-pasting a function from your notebook, that is a sign it belongs in `src/`.
+
+### Isolated environments
+
+Every project has its own library version requirements. Do not install everything into your global Python.
+
+```bash
+python -m venv .venv            # create a project-specific environment
+source .venv/bin/activate       # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"         # install the project + development tools
+```
+
+`pyproject.toml` is the project's central information: name, version, dependencies, and pytest configuration. Many teams now also use **uv**, a much faster replacement for pip and venv. The concepts are the same.
+
+### Secrets: never in the code
+
+An LLM API key belongs in a `.env` file (listed in `.gitignore`) or in an environment variable, read from code with `os.environ["LLM_API_KEY"]`, which fails clearly if it is not set. An API key committed to a public GitHub repository can be found by bots within minutes and used by someone else on your bill.
+
+### Logging, not print
+
+| | `print()` | `logging` |
+| --- | --- | --- |
+| Timestamp | None | Recorded automatically |
+| Severity | All the same | DEBUG, INFO, WARNING, ERROR |
+| Can be turned off or sent to a file | You have to delete code | Just change the configuration |
+| Good for | Quick experiments | Code that runs on a server |
+
+<CodeRunner title="logging_demo.py" code={String.raw`
+import logging, sys
+
+logging.basicConfig(level=logging.INFO, stream=sys.stdout, force=True,
+                    format="%(asctime)s | %(levelname)s | %(message)s")
+log = logging.getLogger("train")
+
+log.debug("not shown, because the minimum level is INFO")
+log.info("initial MSE %.1f -> final %.1f", 663798.8, 895.2)
+log.warning("learning rate %.2f is quite large", 0.3)
+# Change to level=logging.WARNING and run again: the INFO line disappears without touching other code
+`} />
+
+### Reproducibility: results you can repeat
+
+An experiment you cannot repeat is as good as one that never happened. Three basic habits:
+
+- **Fix the seed:** `np.random.default_rng(seed)`, and `torch.manual_seed(seed)` if you use PyTorch
+- **Record the config** every time training runs
+- **Pin library versions**, for example `numpy>=1.26`, or save the output of `pip freeze` for important experiments
+
+<Latihan>
+
+1. A friend put an API key directly in `config.py` and pushed it to GitHub. What is the first thing to do?
+2. Why should the main logic not live in a notebook?
+
+<Jawaban>
+
+1. **Revoke the key right now** in the API provider's dashboard, then create a new one. Deleting the file or making a new commit is not enough, because the key is still in the Git history. After that, move the key to `.env` and add `.env` to `.gitignore`.
+2. Notebooks are hard to test, hard to review in Git because the format is JSON, easy to break through cell order, and cannot be imported from other modules. Code in `src/` can be tested, reused, and deployed.
+
+</Jawaban>
+</Latihan>
+
+</Section>
+
+<Section id="testing" kicker="Part 5" title="Testing with pytest" short="Testing">
+
+<Intinya>A test is automatic proof that your code does what you think it does. In ML, tests matter even more because the bugs are **silent**: a wrong model still produces numbers; they are just the wrong numbers.</Intinya>
+
+<Analogi>A smoke detector. You do not install one because you are sure your house will catch fire, but because a fire caught in the first minute is far cheaper than one discovered the next morning.</Analogi>
+
+### What do you test in ML code?
+
+| Type of test | Question it answers | Example |
+| --- | --- | --- |
+| Shape | Is the output the right size? | `predict` on 5 rows returns shape (5,) |
+| Known answer | Does it match the exact solution? | Gradient descent weights = least squares result |
+| Training behavior | Does the model actually learn? | The final loss is lower than the initial loss |
+| Determinism | Can the result be repeated? | Two training runs with the same seed give identical predictions |
+| Input validation | Is bad input rejected? | y with shape (n, 1) raises `ValueError` |
+
+### pytest basics
+
+- Files start with `test_`, functions start with `test_`
+- Just write `assert condition`
+- `pytest.approx` compares decimal numbers with a tolerance
+- **Fixtures** prepare data used by many tests
+- `pytest.raises` checks that an error really is raised
+- `@pytest.mark.parametrize` runs one test with many inputs
+
+```python
+import numpy as np
+import pytest
+
+from linreg import LinearRegressionGD
+from linreg.data import make_house_data
+
+
+@pytest.fixture
+def data():
+    return make_house_data(n=2000, seed=0)
+
+
+def test_recovers_true_weights(data):
+    X, y = data
+    model = LinearRegressionGD().fit(X, y)
+    assert model.weights_ == pytest.approx([6, 40], rel=0.05)
+
+
+def test_loss_decreases(data):
+    X, y = data
+    model = LinearRegressionGD().fit(X, y)
+    assert model.history_[-1] < model.history_[0]
+
+
+@pytest.mark.parametrize("bad_y", [np.zeros((2000, 1)), np.zeros(10)])
+def test_rejects_bad_y_shape(data, bad_y):
+    X, _ = data
+    with pytest.raises(ValueError):
+        LinearRegressionGD().fit(X, bad_y)
+```
+
+<TestLab />
+
+### A true story from writing this module
+
+The first version of the fixture above used `n=200`. As a result, one test **failed**: the “bedrooms” weight came out as 36.6, while the true rule was 40.
+
+Was the model wrong? No. With only 200 houses and noise of 30 million, the data simply was not enough to pin down the bedroom weight. Least squares gave the same number. The fix was to grow the test data to 2,000 houses, which gave 39.6.
+
+The lesson: when an ML test fails, **find out why first** before loosening the tolerance. Sometimes the code is wrong, and sometimes the test's expectation is unrealistic.
+
+### Running the tests
+
+On a laptop just run `pytest -q`, and the result is `8 passed in 0.08s`.
+
+<Latihan>
+
+1. Write a test that makes sure `predict` never returns NaN on normal data.
+2. Which test in the table above would catch the (n, 1) bug from Part 1? Check with the lab: turn on “Remove input validation”.
+
+<Jawaban>
+
+1. For example:
+
+```python
+def test_predictions_have_no_nan(data):
+    X, y = data
+    pred = LinearRegressionGD().fit(X, y).predict(X)
+    assert not np.isnan(pred).any()
+```
+
+2. Two tests: **input validation** (y with shape (n, 1) is rejected immediately) and **output shape** (the prediction shape must be (n,)). The “known answer” test would also fail in the Python version, because weights learned from a wrong MSE will not match least squares.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.testing} />
+
+</Section>
+
+<Section id="async" kicker="Part 6" title="Async/await for calling LLM APIs" short="Async">
+
+<Intinya>When you call an LLM API, most of the time is spent **waiting** for the server's reply. With async, you send many requests at once and wait for all of them together. Five requests that each take 1 second finish in 1 second, not 5.</Intinya>
+
+<Analogi title="Kitchen analogy">A bad cook puts water on to boil, then stands staring at the pot until it boils before starting to chop vegetables. A good cook puts the pot on the stove, then chops vegetables **while waiting**. That cook has no extra hands. They just stop wasting time on waiting. That is async: one worker who smartly switches tasks whenever something is waiting.</Analogi>
+
+### When to use what?
+
+| Approach | Good for | Example |
+| --- | --- | --- |
+| `asyncio` | Many operations waiting on network or disk (I/O-bound) | Hundreds of LLM API calls, scraping, database queries |
+| `threading` | I/O-bound work with libraries that do not support async | Older libraries with only regular functions |
+| `multiprocessing` | Heavy CPU computation (CPU-bound) | Feature engineering on millions of rows that cannot be vectorized |
+| NumPy vectorization | Numeric operations on arrays | Almost all math (Part 1) |
+
+In standard Python, the **GIL** (Global Interpreter Lock) stops multiple threads from running Python code truly in parallel. That is why heavy CPU work usually uses multiprocessing or libraries that run in C, like NumPy.
+
+<AsyncLab />
+
+### Code: sequential vs concurrent
+
+On a laptop, the result is `Sequential : 5.01 s` and `Concurrent : 1.00 s`. The version below uses `await main()` on the last line because Python in the browser already has its own event loop; on a laptop write `asyncio.run(main())`.
+
+<CodeRunner title="async_demo.py" code={String.raw`
+import asyncio
+import time
+
+
+async def call_llm(prompt: str) -> str:
+    """Simulate calling an LLM API: waits on the network for ~1 second."""
+    await asyncio.sleep(1.0)          # while waiting, the event loop is free to do other work
+    return f"answer for '{prompt}'"
+
+
+async def sequential(prompts):
+    results = []
+    for p in prompts:
+        results.append(await call_llm(p))   # wait for one to finish before the next
+    return results
+
+
+async def concurrent(prompts):
+    tasks = [call_llm(p) for p in prompts]
+    return await asyncio.gather(*tasks)     # run them all, wait until all are done
+
+
+async def main():
+    prompts = [f"product review {i}" for i in range(1, 6)]
+
+    t0 = time.perf_counter()
+    await sequential(prompts)
+    print(f"Sequential : {time.perf_counter() - t0:.2f} s")
+
+    t0 = time.perf_counter()
+    results = await concurrent(prompts)
+    print(f"Concurrent : {time.perf_counter() - t0:.2f} s")
+    print(results[0])
+
+
+await main()   # on a laptop: asyncio.run(main())
+`} />
+
+Three keywords to remember:
+
+- `async def` creates a **coroutine**, a function that can be “paused” partway through
+- `await` means “I am waiting here, go ahead and work on something else”
+- `asyncio.gather(...)` runs many coroutines at once and collects their results in order
+
+### The real world: rate limits and failed requests
+
+API providers limit the number of requests per minute, and requests occasionally fail (for example error 429 “too many requests”). Two tools for dealing with this:
+
+- A **semaphore** limits how many requests may run at the same time
+- **Retry with exponential backoff**: if a request fails, wait a moment and try again, with longer and longer pauses (0.5 → 1 → 2 → 4 seconds) so you do not overload the server
+
+<CodeRunner title="async_retry.py" code={String.raw`
+import asyncio
+import random
+import time
+
+limit = asyncio.Semaphore(3)          # at most 3 requests running at once
+
+
+async def call_llm(prompt: str) -> str:
+    await asyncio.sleep(1.0)
+    if random.random() < 0.3:         # simulate 30% of requests failing (e.g. error 429)
+        raise ConnectionError("rate limit")
+    return f"answer for '{prompt}'"
+
+
+async def call_with_retry(prompt: str, max_tries: int = 4) -> str:
+    async with limit:
+        for attempt in range(max_tries):
+            try:
+                return await call_llm(prompt)
+            except ConnectionError:
+                pause = 0.5 * 2 ** attempt          # 0.5, 1, 2, 4 seconds
+                print(f"  {prompt}: failed, retrying in {pause} s")
+                await asyncio.sleep(pause)
+        return f"FAILED: {prompt}"
+
+
+async def main():
+    random.seed(7)
+    prompts = [f"document {i}" for i in range(1, 7)]
+    t0 = time.perf_counter()
+    results = await asyncio.gather(*(call_with_retry(p) for p in prompts))
+    print(f"Done in {time.perf_counter() - t0:.1f} s")
+    for r in results:
+        print(" ", r)
+
+
+await main()   # on a laptop: asyncio.run(main())
+`} />
+
+Every document eventually succeeds even though some fail on the first try. Popular LLM SDKs usually provide an async client, and the pattern is the same as this simulation: replace `asyncio.sleep` with the real API call.
+
+### Common mistakes
+
+- **Using `time.sleep()` inside an async function.** It blocks the whole event loop, so every task stops. Use `await asyncio.sleep()`.
+- **Forgetting `await`.** `call_llm("x")` without await runs nothing; it only creates a coroutine object.
+- **Using async for heavy computation.** Async does not speed up CPU work. It only helps when there is something to wait for.
+
+<Latihan>
+
+1. You need to call an API 100 times, each call takes 2 seconds, and the semaphore is 10. Roughly how many seconds in total? <Cek ans={20} tol={0.5} unit="seconds" />
+2. Why does `time.sleep(1)` inside `async def` make the “concurrent” version take 5 seconds again?
+3. You need to compute complex features on 10 million rows and the process uses 100% CPU. Does asyncio help?
+
+<Jawaban>
+
+1. Only 10 run at once, so there are 100 / 10 = 10 waves × 2 seconds = **about 20 seconds**. Without async, it takes 200 seconds.
+2. `time.sleep` does not hand control back to the event loop. While it sleeps no other task can run, so the five requests go back to running one at a time.
+3. No. The work is CPU-bound, not waiting. Try vectorizing first (Part 1). If that is not possible, split the data and use `multiprocessing`.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.async} />
+
+</Section>
+
+<Section id="git" kicker="Part 7" title="Git for ML projects" short="Git">
+
+<Intinya>Git keeps a history of every change and lets a team work without overwriting each other. ML projects add extra rules: large data, model files, and secrets do **not** go into Git.</Intinya>
+
+### The daily workflow
+
+```bash
+git switch -c feat/input-validation      # create a new branch for one feature
+# ... change code, run pytest ...
+git add -p                               # choose which changes to commit, chunk by chunk
+git commit -m "feat: reject y with shape (n, 1) in fit()"
+git push -u origin feat/input-validation # then open a Pull Request on GitHub
+```
+
+One branch per feature or fix. A Pull Request is where teammates review code before it goes into the main branch. This is the habit you will meet on your first day working on an engineering team.
+
+### Useful commit messages
+
+| Unclear | Clear |
+| --- | --- |
+| `update` | `feat: add score() method with R²` |
+| `fix bug` | `fix: flatten y_pred so MSE does not broadcast to (n, n)` |
+| `asdfgh` | `test: make sure predict returns no NaN` |
+| `final` | `docs: add install instructions to README` |
+
+The `type: summary` format (feat, fix, test, docs, refactor) is known as *Conventional Commits* and is widely used in industry.
+
+<GitLab />
+
+### .gitignore for ML projects
+
+```text
+# environment & cache
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+
+# data & models: too large and change often
+data/
+models/
+*.pkl
+*.pt
+
+# secrets
+.env
+```
+
+Data and models are usually kept in cloud storage, or managed with dedicated tools like DVC. We cover this in Module 9 (MLOps).
+
+<GitignoreLab />
+
+<Latihan>
+
+1. Why should a 500 MB `.pt` model file not be committed?
+2. You have made three commits on a feature branch, then realize one of them contains your `.env` file. What should you do?
+
+<Jawaban>
+
+1. Git keeps every version of a file forever. Every time the model is retrained, the repository grows by hundreds of MB, so cloning becomes very slow. GitHub also rejects files over 100 MB.
+2. Assume the key has leaked: **revoke it and create a new one**. Then add `.env` to `.gitignore`, stop tracking the file (`git rm --cached .env`), and if the branch has not been pushed yet, clean up its history before pushing.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.git} />
+
+</Section>
+
+<Section id="proyek" kicker="Mini-project" title="Refactoring linear regression into a package" short="Mini-project">
+
+<Intinya>The linear regression code from Module 1 becomes a clean Python package: a class with a scikit-learn-style API, centralized config, logging, and 8 automated tests. This is the shape of code expected at work.</Intinya>
+
+### Final structure
+
+```text
+linreg-scratch/
+├── pyproject.toml
+├── src/linreg/
+│   ├── __init__.py
+│   ├── config.py
+│   ├── data.py
+│   └── model.py
+├── scripts/train.py
+└── tests/test_model.py
+```
+
+### Full code
+
+```toml
+# pyproject.toml
+[project]
+name = "linreg"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+```
+
+```python
+# src/linreg/__init__.py
+from linreg.config import TrainConfig
+from linreg.model import LinearRegressionGD
+
+__all__ = ["LinearRegressionGD", "TrainConfig"]
+```
+
+```python
+# src/linreg/config.py
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class TrainConfig:
+    """All hyperparameters in one place, not scattered across a notebook."""
+    learning_rate: float = 0.1
+    epochs: int = 200
+    seed: int = 42
+```
+
+```python
+# src/linreg/data.py
+import numpy as np
+
+
+def make_house_data(n: int = 200, seed: int = 42) -> tuple[np.ndarray, np.ndarray]:
+    """Synthetic house data: price (million) = 6*area + 40*bedrooms + 150 + noise."""
+    rng = np.random.default_rng(seed)
+    area = rng.uniform(30, 150, n)
+    bedrooms = rng.integers(1, 5, n)
+    price = 6 * area + 40 * bedrooms + 150 + rng.normal(0, 30, n)
+    return np.column_stack([area, bedrooms]), price
+```
+
+```python
+# src/linreg/model.py
+import numpy as np
+
+from linreg.config import TrainConfig
+
+
+class LinearRegressionGD:
+    """Linear regression with gradient descent and a scikit-learn-style API."""
+
+    def __init__(self, config: TrainConfig | None = None) -> None:
+        self.config = config or TrainConfig()
+        self.weights_: np.ndarray | None = None
+        self.bias_: float = 0.0
+        self.history_: list[float] = []
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "LinearRegressionGD":
+        X, y = self._validate(X, y)
+        self._mu, self._sigma = X.mean(axis=0), X.std(axis=0)
+        X_std = (X - self._mu) / self._sigma
+
+        n, d = X_std.shape
+        w, b = np.zeros(d), 0.0
+        self.history_ = []
+        for _ in range(self.config.epochs):
+            error = X_std @ w + b - y
+            self.history_.append(float((error ** 2).mean()))
+            w -= self.config.learning_rate * 2 * X_std.T @ error / n
+            b -= self.config.learning_rate * 2 * error.mean()
+
+        # store the weights on the original scale so they are easy to read
+        self.weights_ = w / self._sigma
+        self.bias_ = float(b - (self.weights_ * self._mu).sum())
+        return self
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        if self.weights_ is None:
+            raise RuntimeError("Model is not fitted yet. Call fit() first.")
+        X = np.asarray(X, dtype=float)
+        return X @ self.weights_ + self.bias_
+
+    @staticmethod
+    def _validate(X: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        X, y = np.asarray(X, dtype=float), np.asarray(y, dtype=float)
+        if X.ndim != 2:
+            raise ValueError(f"X must be 2-dimensional (n, d), got {X.shape}")
+        if y.ndim != 1 or len(y) != len(X):
+            raise ValueError(f"y must be 1-dimensional with length {len(X)}, got {y.shape}")
+        if np.isnan(X).any() or np.isnan(y).any():
+            raise ValueError("Data contains NaN")
+        return X, y
+```
+
+```python
+# scripts/train.py
+import logging
+
+from linreg import LinearRegressionGD, TrainConfig
+from linreg.data import make_house_data
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+log = logging.getLogger("train")
+
+
+def main() -> None:
+    config = TrainConfig(learning_rate=0.1, epochs=200)
+    X, y = make_house_data(n=200, seed=config.seed)
+    log.info("Data: X=%s, y=%s", X.shape, y.shape)
+
+    model = LinearRegressionGD(config).fit(X, y)
+    log.info("Initial MSE %.1f -> final %.1f", model.history_[0], model.history_[-1])
+    log.info("Weights: area=%.2f, bedrooms=%.2f, bias=%.2f", *model.weights_, model.bias_)
+    log.info("Prediction for a 50 m2, 3-bedroom house: %.0f million", model.predict([[50, 3]])[0])
+
+
+if __name__ == "__main__":
+    main()
+```
+
+```python
+# tests/test_model.py
+import numpy as np
+import pytest
+
+from linreg import LinearRegressionGD, TrainConfig
+from linreg.data import make_house_data
+
+
+@pytest.fixture
+def data():
+    return make_house_data(n=2000, seed=0)
+
+
+def test_recovers_true_weights(data):
+    X, y = data
+    model = LinearRegressionGD().fit(X, y)
+    assert model.weights_ == pytest.approx([6, 40], rel=0.05)
+
+
+def test_matches_least_squares(data):
+    X, y = data
+    model = LinearRegressionGD().fit(X, y)
+    X_b = np.column_stack([X, np.ones(len(X))])
+    sol, *_ = np.linalg.lstsq(X_b, y, rcond=None)
+    assert model.weights_ == pytest.approx(sol[:2], rel=1e-3)
+    assert model.bias_ == pytest.approx(sol[2], rel=1e-3)
+
+
+def test_loss_decreases(data):
+    X, y = data
+    model = LinearRegressionGD().fit(X, y)
+    assert model.history_[-1] < model.history_[0]
+
+
+def test_prediction_output_shape(data):
+    X, y = data
+    pred = LinearRegressionGD().fit(X, y).predict(X[:5])
+    assert pred.shape == (5,)
+
+
+def test_results_are_repeatable(data):
+    X, y = data
+    a = LinearRegressionGD(TrainConfig(seed=1)).fit(X, y).predict(X)
+    b = LinearRegressionGD(TrainConfig(seed=1)).fit(X, y).predict(X)
+    np.testing.assert_allclose(a, b)
+
+
+def test_predict_before_fit_raises():
+    with pytest.raises(RuntimeError):
+        LinearRegressionGD().predict([[50, 3]])
+
+
+@pytest.mark.parametrize("bad_y", [np.zeros((2000, 1)), np.zeros(10)])
+def test_rejects_bad_y_shape(data, bad_y):
+    X, _ = data
+    with pytest.raises(ValueError):
+        LinearRegressionGD().fit(X, bad_y)
+```
+
+### Running the project
+
+```bash
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+pytest -v
+python scripts/train.py
+```
+
+On the module's test machine, all eight tests pass (`8 passed in 0.08s`) and `train.py` logs: initial MSE 663798.8 → final 895.2, area weight 5.96, bedrooms 40.49, bias 153.47, and a prediction of 573 million for a 50 m², 3-bedroom house. The results match Module 1 exactly. The logic did not change; only the shape became far more professional.
+
+### Try it in the browser without installing anything
+
+The compact version below puts the model and its tests in one file, with a simple test runner instead of pytest. Delete the validation line in `fit()`, then run it again to see a test turn red.
+
+<CodeRunner title="linreg_mini_test.py" code={String.raw`
+import numpy as np
+
+
+class LinearRegressionGD:
+    def __init__(self, learning_rate=0.1, epochs=200):
+        self.lr, self.epochs = learning_rate, epochs
+        self.weights_ = None
+
+    def fit(self, X, y):
+        X, y = np.asarray(X, float), np.asarray(y, float)
+        if y.ndim != 1 or len(y) != len(X):                       # <- validation
+            raise ValueError(f"y must be 1-dimensional, got {y.shape}")
+        mu, sigma = X.mean(0), X.std(0)
+        Z = (X - mu) / sigma
+        w, b, n = np.zeros(X.shape[1]), 0.0, len(X)
+        self.history_ = []
+        for _ in range(self.epochs):
+            err = Z @ w + b - y
+            self.history_.append(float((err ** 2).mean()))
+            w -= self.lr * 2 * Z.T @ err / n
+            b -= self.lr * 2 * err.mean()
+        self.weights_ = w / sigma
+        self.bias_ = float(b - (self.weights_ * mu).sum())
+        return self
+
+    def predict(self, X):
+        if self.weights_ is None:
+            raise RuntimeError("Model is not fitted yet")
+        return np.asarray(X, float) @ self.weights_ + self.bias_
+
+
+rng = np.random.default_rng(0)
+area, bedrooms = rng.uniform(30, 150, 2000), rng.integers(1, 5, 2000)
+X = np.column_stack([area, bedrooms])
+y = 6 * area + 40 * bedrooms + 150 + rng.normal(0, 30, 2000)
+
+
+def test_recovers_true_weights():
+    w = LinearRegressionGD().fit(X, y).weights_
+    assert np.allclose(w, [6, 40], rtol=0.05), w
+
+def test_loss_decreases():
+    h = LinearRegressionGD().fit(X, y).history_
+    assert h[-1] < h[0]
+
+def test_output_shape():
+    assert LinearRegressionGD().fit(X, y).predict(X[:5]).shape == (5,)
+
+def test_rejects_y_n_1():
+    try:
+        LinearRegressionGD().fit(X, y.reshape(-1, 1))
+    except ValueError:
+        return
+    raise AssertionError("y with shape (n, 1) was not rejected")
+
+
+passed = 0
+for name, fn in list(globals().items()):
+    if name.startswith("test_"):
+        try:
+            fn(); passed += 1; print(f"PASSED  {name}")
+        except Exception as e:
+            print(f"FAILED  {name}: {type(e).__name__} {e}")
+print(f"\n{passed} passed")
+`} />
+
+### How it differs from the Module 1 version
+
+- **Importable:** `from linreg import LinearRegressionGD` from any project
+- **Fails clearly:** bad input is rejected immediately with a message that explains the problem
+- **Proven correct:** 8 tests run in under a second every time the code changes
+- **Repeatable:** every hyperparameter lives in `TrainConfig` and is recorded in the log
+
+<Latihan title="Challenges (pick at least two)">
+
+1. Add a `score(X, y)` method that computes R², with its own test.
+2. Add a `batch_size` option to `TrainConfig` for mini-batch gradient descent.
+3. Replace the config values in `train.py` with command-line arguments using `argparse`.
+4. Run `mypy src/` and fix every type warning it reports.
+5. Create a GitHub Actions workflow that runs `pytest` automatically on every push.
+
+Put it on GitHub with a README that explains how to install it, how to run the tests, and the results. A repository with tests and CI immediately stands out to recruiters.
+
+</Latihan>
+
+</Section>
+
+<Section id="ringkasan" kicker="Wrap-up" title="Summary, common mistakes, and self-check" short="Summary">
+
+<Intinya>Good AI code is fast because it is vectorized and uses the right data structures, clean because it is organized into typed functions and classes, and trustworthy because it is tested, logged, and tracked with Git.</Intinya>
+
+### One table to remember
+
+| Concept | One sentence | Comes back in |
+| --- | --- | --- |
+| Vectorization | Move the loop into NumPy | Every module |
+| Broadcasting | Compare shapes from the right; compatible if equal or 1 | Neural networks (Module 4), attention (Module 5) |
+| Big-O | How time grows as data grows | Attention O(n²) (Module 5), vector search (Module 6) |
+| dict and set | O(1) lookup through hashing | Tokenizers, caches, deduplication |
+| scikit-learn-style classes | `fit` returns self, learned attributes end with an underscore | Modules 3 and 4 |
+| Dataclass config | All hyperparameters in one place | Experiments in every module |
+| pytest | Automatic proof that the code is correct | The mini-project in every module |
+| asyncio | Do not waste time waiting on I/O | LLM engineering (Module 6), agents (Module 7) |
+| Git and .gitignore | A clear history, without large data or secrets | MLOps (Module 9) |
+
+### Common mistakes
+
+- **Python loops for array operations.** Symptom: training or preprocessing is painfully slow.
+- **A (n, 1) shape meeting (n,).** Symptom: a strange loss with no error. Always check `.shape`.
+- **Searching a large list.** Symptom: the code slows down sharply as data grows. Use a set or dict.
+- **`time.sleep` or a missing `await` in async code.** Symptom: the async version is no faster.
+- **API keys in code.** Result: leaks and unexpected bills.
+
+### Self-check (interview style)
+
+<Latihan title="Questions">
+
+1. Why are NumPy operations so much faster than Python loops?
+2. What happens when an array of shape (n, 1) is subtracted from an array of shape (n,)?
+3. Why is checking membership in a set faster than in a list?
+4. When do you use asyncio, and when multiprocessing?
+5. What do you test in a simple ML model?
+
+<Jawaban>
+
+1. NumPy stores numbers of the same type side by side in memory and processes them in a compiled C loop, sometimes several numbers at once (SIMD). A Python loop has to check types and create new objects for every element.
+2. Broadcasting produces an (n, n) matrix with no error. If it happens in a loss calculation, the value is silently wrong. Prevent it with `.ravel()` and shape asserts.
+3. A set uses a hash table: the key is turned into a hash that points straight to its storage location, so it is O(1) on average. A list has to be checked one element at a time, O(n).
+4. asyncio for work that spends most of its time waiting (I/O-bound), such as API calls or database queries. multiprocessing for heavy CPU computation that cannot be vectorized, because the GIL limits threads.
+5. The output shape, agreement with a known solution, a decreasing loss, repeatable results with the same seed, rejection of bad input, and no NaN in the output.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.akhir} />
+
+### Before moving on to Module 3
+
+<Checklist items={[
+  'I can replace a simple loop with a NumPy operation',
+  'I can predict the resulting shape of a broadcast',
+  'I know when to use list, dict, set, deque, and heapq',
+  'I can write a model class with fit and predict',
+  'I can write tests with fixtures, approx, and raises',
+  'I can run many coroutines at once with asyncio.gather',
+  'My linreg-scratch package passes all its tests and is on GitHub',
+]} />
+
+**Next, Module 3 — Classical Machine Learning in Depth:** bias–variance, regularization, the right evaluation metrics for imbalanced data, and how XGBoost works from the inside.
+
+</Section>

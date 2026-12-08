@@ -1,0 +1,762 @@
+import { Section, Intinya, Analogi, Target, Latihan, Jawaban, Cek, Quiz, Checklist } from '../../components/mdx/Blocks'
+import { CodeRunner } from '../../components/mdx/Code'
+import { VectorLab, RatingLab, HouseLab, ShapeLab, TransformLab, DerivativeLab, BackpropLab, GradientDescentLab, LearningRateChart, VariantsLab, OptimizerLab, VarianceLab, NormalLab, BayesLab, MleLab, CrossEntropyLab, LinRegLab } from '../../components/labs'
+import { QUIZ } from './quiz'
+import { FourIdeas, Plan } from './parts'
+
+<Section id="pengantar" kicker="Pengantar" title="Empat ide, satu cerita" short="Pengantar">
+
+Semua model AI, dari XGBoost sampai GPT, sebenarnya hanya memakai empat ide matematika: **vektor, matriks, turunan, dan probabilitas**. Modul ini membahas keempatnya dari sisi intuisi dulu, baru rumusnya.
+
+Kamu tidak perlu jago kalkulus. Yang dibutuhkan adalah paham apa yang sedang terjadi saat model belajar, supaya kamu bisa men-debug, memilih metode, dan menjawab pertanyaan interview dengan yakin.
+
+<FourIdeas />
+
+### Cara memakai modul ini
+
+1. Baca satu bagian per sesi, sekitar 30–45 menit. Jangan maraton.
+2. Hitung ulang contoh angka dengan tangan atau kalkulator. Bagian inilah yang membuat konsepnya menempel.
+3. Mainkan setiap **lab interaktif**: geser, seret, dan tebak dulu apa yang akan terjadi sebelum melihat hasilnya.
+4. Tekan **Jalankan** pada kode Python, lalu ubah angkanya dan amati perubahannya. Python berjalan langsung di browser; pemuatan pertama butuh beberapa detik.
+5. Kerjakan latihan dan kuis di akhir tiap bagian sebelum membuka jawabannya. Tekan Ctrl K (atau /) kapan saja untuk mencari istilah.
+
+<Target>**Target modul ini:** kamu bisa menjelaskan gradient descent tanpa catatan dan menulis linear regression dari nol dengan NumPy.</Target>
+
+</Section>
+
+<Section id="vektor" kicker="Bagian 1" title="Vektor: cara komputer melihat data" short="Vektor">
+
+<Intinya>Vektor adalah daftar angka berurutan. Dalam AI, apa pun yang ingin dipahami model (pelanggan, kata, gambar) harus diubah dulu menjadi vektor.</Intinya>
+
+### Data sebagai vektor
+
+Bayangkan kamu membuat sistem rekomendasi film. Setiap orang memberi rating 1–5 untuk tiga genre: aksi, romantis, horor.
+
+| Orang | Aksi | Romantis | Horor | Sebagai vektor |
+| --- | ---: | ---: | ---: | --- |
+| Andi | 5 | 1 | 4 | `[5, 1, 4]` |
+| Budi | 4 | 2 | 5 | `[4, 2, 5]` |
+| Citra | 1 | 5 | 1 | `[1, 5, 1]` |
+
+Setiap orang sekarang adalah sebuah **titik di ruang 3 dimensi**. Orang dengan selera mirip letaknya berdekatan. Inilah ide yang sama di balik *embedding* pada LLM, hanya saja dimensinya bisa 768 atau 4096, bukan 3.
+
+### Operasi dasar
+
+- **Penjumlahan:** dijumlahkan per posisi. [5, 1, 4] + [4, 2, 5] = [9, 3, 9]
+- **Perkalian skalar:** semua elemen dikali angka yang sama. 2 × [5, 1, 4] = [10, 2, 8]. Arahnya tetap, panjangnya jadi dua kali.
+- **Norma (panjang vektor):** jarak titik dari pusat (0, 0, 0).
+
+$$
+\lVert \mathbf{a} \rVert_2 = \sqrt{a_1^2 + a_2^2 + \cdots + a_n^2}
+$$
+
+Panjang vektor Andi = √(25 + 1 + 16) = √42 ≈ 6,48. Ada juga **norma L1**, yaitu jumlah nilai absolut: |5| + |1| + |4| = 10. Ingat dua norma ini: di Modul 3 keduanya muncul sebagai regularisasi L1 (Lasso) dan L2 (Ridge).
+
+### Dot product: mengukur “searah atau tidak”
+
+Dot product mengalikan elemen yang posisinya sama, lalu menjumlahkan semuanya.
+
+$$
+\mathbf{a}\cdot\mathbf{b} = a_1b_1 + a_2b_2 + \cdots + a_nb_n
+$$
+
+- Andi · Budi = (5×4) + (1×2) + (4×5) = 20 + 2 + 20 = **42**
+- Andi · Citra = (5×1) + (1×5) + (4×1) = 5 + 5 + 4 = **14**
+
+Angka besar artinya keduanya menyukai hal yang sama: Andi lebih mirip Budi daripada Citra. Tapi ada masalah. Dot product ikut membesar kalau orangnya memang suka memberi rating tinggi untuk semua hal. Solusinya adalah membaginya dengan panjang kedua vektor.
+
+### Cosine similarity: kemiripan arah
+
+$$
+\cos(\theta) = \frac{\mathbf{a}\cdot\mathbf{b}}{\lVert\mathbf{a}\rVert\,\lVert\mathbf{b}\rVert}
+$$
+
+Hasilnya selalu antara −1 dan 1. Nilai 1 berarti searah persis, 0 berarti tidak berhubungan, −1 berarti berlawanan.
+
+- Andi vs Budi = 42 / (6,48 × 6,71) ≈ **0,97**, sangat mirip
+- Andi vs Citra = 14 / (6,48 × 5,20) ≈ **0,42**, kurang mirip
+
+<Analogi>Cosine similarity hanya peduli ke mana dua orang menunjuk, bukan seberapa panjang tangan mereka. Inilah rumus yang dipakai vector database saat mencari dokumen paling relevan di sistem RAG (Modul 6).</Analogi>
+
+<VectorLab />
+
+### Kode
+
+<CodeRunner title="vektor.py" code={String.raw`
+import numpy as np
+
+andi  = np.array([5, 1, 4])
+budi  = np.array([4, 2, 5])
+citra = np.array([1, 5, 1])
+
+def cosine(a, b):
+    return a @ b / (np.linalg.norm(a) * np.linalg.norm(b))
+
+print(andi @ budi)                      # 42   (dot product)
+print(round(np.linalg.norm(andi), 2))   # 6.48
+print(round(cosine(andi, budi), 2))     # 0.97
+print(round(cosine(andi, citra), 2))    # 0.42
+`} />
+
+### Jebakan yang sering terjadi
+
+Kalau fitur punya skala berbeda, misalnya umur (20–60) dan gaji (5.000.000–50.000.000), fitur gaji akan mendominasi jarak dan dot product. Itu sebabnya ada **feature scaling** (standardisasi atau min-max) sebelum memakai model berbasis jarak seperti KNN, SVM, dan neural network. Model berbasis pohon seperti XGBoost tidak terpengaruh, karena ia hanya membandingkan nilai dengan ambang batas.
+
+<Latihan>
+
+1. Dina punya rating [5, 2, 5]. Siapa yang paling mirip dengan Dina: Andi, Budi, atau Citra? Gunakan cosine similarity, lalu cek dengan lab di bawah.
+2. Kenapa cosine similarity lebih cocok daripada dot product untuk membandingkan dua dokumen yang panjangnya sangat berbeda?
+
+<Jawaban>
+
+1. Budi (≈ 0,994), tipis sekali di atas Andi (≈ 0,987), lalu Citra (≈ 0,52).
+2. Dokumen panjang punya angka frekuensi kata yang lebih besar, sehingga dot product-nya membesar walaupun topiknya tidak lebih mirip. Cosine similarity menormalkan panjang, jadi yang dibandingkan hanya arah atau topiknya.
+
+</Jawaban>
+</Latihan>
+
+<RatingLab />
+
+<Quiz items={QUIZ.vektor} />
+
+</Section>
+
+<Section id="matriks" kicker="Bagian 2" title="Matriks: mengolah banyak data sekaligus" short="Matriks">
+
+<Intinya>Matriks adalah tumpukan vektor. Perkalian matriks adalah banyak dot product yang dikerjakan sekaligus, dan inilah operasi yang paling sering dijalankan GPU saat melatih model.</Intinya>
+
+### Matriks sebagai tabel data
+
+Tabel data, misalnya file CSV yang dibuka di Excel atau pandas, sebenarnya adalah matriks. Baris = sampel, kolom = fitur. Contoh tiga rumah dengan dua fitur:
+
+| Rumah | Luas (m²) | Jumlah kamar |
+| --- | ---: | ---: |
+| A | 36 | 2 |
+| B | 45 | 2 |
+| C | 70 | 3 |
+
+Dalam notasi matematika, data ini ditulis sebagai matriks $X$ berukuran 3 × 2 (3 baris, 2 kolom). Di NumPy, `X.shape` mengembalikan `(3, 2)`.
+
+### Perkalian matriks-vektor = prediksi untuk semua data
+
+Misalkan model linear kita berbunyi: harga = 8 × luas + 50 × kamar + 100 (dalam juta rupiah). Bobotnya ditulis sebagai vektor $\mathbf{w} = [8, 50]$ dan bias $b = 100$.
+
+$$
+\hat{\mathbf{y}} = X\mathbf{w} + b = \begin{bmatrix}36 & 2\\45 & 2\\70 & 3\end{bmatrix}\begin{bmatrix}8\\50\end{bmatrix} + 100
+$$
+
+Setiap baris $X$ di-dot product dengan $\mathbf{w}$:
+
+- Rumah A: (36×8) + (2×50) + 100 = 288 + 100 + 100 = **488 juta**
+- Rumah B: (45×8) + (2×50) + 100 = 360 + 100 + 100 = **560 juta**
+- Rumah C: (70×8) + (3×50) + 100 = 560 + 150 + 100 = **810 juta**
+
+Satu baris kode `X @ w + b` langsung menghitung prediksi untuk ketiganya. Untuk 1 juta rumah pun kodenya tetap satu baris, dan GPU mengerjakannya secara paralel.
+
+<HouseLab />
+
+### Aturan ukuran: kunci utama men-debug
+
+$$
+(m \times n)\cdot(n \times p) = (m \times p)
+$$
+
+Angka di tengah harus sama, dan hasilnya mengambil angka di pinggir. Error yang paling sering muncul di PyTorch, `mat1 and mat2 shapes cannot be multiplied`, artinya aturan ini dilanggar.
+
+<Analogi>Bayangkan colokan listrik. Kolom matriks kiri adalah lubang stop kontak, baris matriks kanan adalah kaki colokan. Jumlahnya harus pas; kalau tidak, tidak bisa dicolokkan.</Analogi>
+
+<ShapeLab />
+
+### Satu layer neural network = satu perkalian matriks
+
+$$
+\mathbf{h} = W\mathbf{x} + \mathbf{b}
+$$
+
+Kalau input punya 20 fitur dan layer punya 64 neuron, maka $W$ berukuran 64 × 20. Setiap baris $W$ adalah “detektor pola” milik satu neuron, dan setiap neuron menghitung dot product antara pola miliknya dengan input. Nilai tinggi artinya polanya cocok.
+
+Jadi waktu kamu menulis `nn.Linear(20, 64)` di PyTorch, yang dibuat adalah matriks $W$ berisi 64 × 20 = 1.280 bobot ditambah 64 bias.
+
+Catatan: kalau data datang per batch (baris = sampel), rumus yang sama biasa ditulis `X @ W` dengan $W$ berukuran 20 × 64. Isinya sama persis, hanya urutan penulisannya yang berbeda. Kode dan latihan di bawah memakai cara ini.
+
+### Matriks sebagai transformasi
+
+Cara pandang kedua: matriks adalah mesin pengubah ruang. Ia bisa meregangkan, memutar, atau memiringkan titik-titik. Kolom pertama matriks adalah tempat mendaratnya vektor satuan $\hat{\imath} = (1, 0)$, kolom kedua tempat mendaratnya $\hat{\jmath} = (0, 1)$.
+
+- `[[2, 0], [0, 1]]` meregangkan sumbu-x dua kali: titik (1, 1) menjadi (2, 1)
+- `[[0, −1], [1, 0]]` memutar 90° berlawanan jarum jam: titik (1, 0) menjadi (0, 1)
+
+<TransformLab />
+
+Neural network menumpuk banyak transformasi seperti ini, diselingi fungsi aktivasi non-linear. Tujuannya mengubah data yang semula kusut sampai kelas-kelasnya bisa dipisahkan dengan mudah. Perhatikan preset terakhir: determinan 0 berarti seluruh bidang dipipihkan menjadi garis, dan informasi hilang. Matriks seperti ini tidak punya invers.
+
+### Transpose
+
+Transpose ($X^\top$) menukar baris menjadi kolom: matriks 3 × 2 menjadi 2 × 3. Operasi ini sering dipakai supaya ukuran matriks cocok untuk dikalikan, misalnya $QK^\top$ pada mekanisme attention di Transformer (Modul 5).
+
+### SVD dan eigen: cukup intuisinya dulu
+
+Setiap matriks bisa dipecah menjadi beberapa “arah utama” yang diurutkan dari yang paling penting. Ini disebut **SVD** (Singular Value Decomposition).
+
+<Analogi>Foto beresolusi tinggi bisa dikompresi dengan hanya menyimpan pola-pola paling dominan, dan hasilnya tetap terlihat mirip.</Analogi>
+
+Ide ini muncul di tiga tempat:
+
+- **PCA**, untuk mengurangi jumlah fitur sambil mempertahankan informasi terbanyak
+- **Sistem rekomendasi**, lewat matrix factorization
+- **LoRA** (Modul 8): fine-tuning LLM dengan memperbarui matriks berperingkat rendah (low-rank), sehingga yang dilatih hanya sebagian kecil parameter
+
+### Kode
+
+<CodeRunner title="matriks.py" code={String.raw`
+import numpy as np
+
+X = np.array([[36, 2],
+              [45, 2],
+              [70, 3]])   # shape (3, 2)
+w = np.array([8, 50])     # shape (2,)
+b = 100
+
+print(X @ w + b)          # [488 560 810]
+print(X.T.shape)          # (2, 3)
+
+# Simulasi satu layer: 5 sampel, 20 fitur -> 64 neuron
+x_batch = np.random.randn(5, 20)
+W = np.random.randn(20, 64)
+print((x_batch @ W).shape)  # (5, 64)
+
+# Coba buat error-nya sendiri: hapus tanda # di baris bawah
+# print(X @ X)
+`} />
+
+<Latihan>
+
+1. Batch berisi 32 gambar, masing-masing di-flatten menjadi 784 piksel, masuk ke layer dengan 128 neuron. Berapa ukuran matriks bobotnya, dan berapa ukuran outputnya?
+2. Bisakah matriks 3 × 2 dikalikan dengan matriks 3 × 2? Kalau tidak, apa yang perlu dilakukan?
+3. Rumah D punya luas 50 m² dan 3 kamar. Berapa prediksi harganya (juta) dengan model di atas? <Cek ans={650} tol={0.5} unit="juta" />
+
+<Jawaban>
+
+1. Input (32, 784) dikali bobot (784, 128) menghasilkan output (32, 128). Jumlah bobotnya 784 × 128 = 100.352, ditambah 128 bias.
+2. Tidak bisa, karena angka tengahnya 2 dan 3, tidak sama. Transpose salah satunya: (2 × 3)(3 × 2) = 2 × 2, atau (3 × 2)(2 × 3) = 3 × 3.
+3. (50×8) + (3×50) + 100 = 400 + 150 + 100 = 650 juta.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.matriks} />
+
+</Section>
+
+<Section id="turunan" kicker="Bagian 3" title="Turunan, chain rule, dan gradien" short="Turunan">
+
+<Intinya>Turunan menjawab pertanyaan “kalau angka ini aku geser sedikit, hasilnya berubah berapa?”. Model memakai jawaban ini untuk tahu ke arah mana setiap bobot harus digeser agar error-nya mengecil.</Intinya>
+
+### Turunan = laju perubahan
+
+<Analogi>Speedometer motor. Jarak tempuh terus berubah, dan speedometer menunjukkan seberapa cepat jarak itu berubah pada detik ini. Speedometer adalah turunan dari jarak.</Analogi>
+
+Contoh: $f(x) = x^2$. Turunannya $f'(x) = 2x$.
+
+- Di $x = 3$, kemiringannya 2 × 3 = 6. Artinya, kalau $x$ digeser +0,001, nilai $f$ naik sekitar 6 × 0,001 = 0,006.
+- Cek manual: (3,001² − 3²) / 0,001 = (9,006001 − 9) / 0,001 = 6,001. Hampir tepat 6.
+
+Cara cek seperti ini disebut **numerical gradient**. Di dunia kerja, teknik ini dipakai untuk memastikan gradien yang kamu tulis sendiri sudah benar (*gradient checking*).
+
+<DerivativeLab />
+
+### Aturan turunan yang paling sering dipakai
+
+| Fungsi | Turunan | Muncul di mana |
+| --- | --- | --- |
+| $c$ (konstanta) | 0 | Bias yang tidak bergantung pada x |
+| $x^n$ | $n\,x^{n-1}$ | MSE loss (pangkat 2) |
+| $e^x$ | $e^x$ | Softmax, sigmoid |
+| $\ln x$ | $1/x$ | Cross-entropy loss |
+| $f + g$ | $f' + g'$ | Loss total = jumlah loss tiap sampel |
+
+### Turunan parsial dan gradien
+
+Model punya banyak bobot. Turunan parsial berarti menurunkan terhadap satu bobot saja, sementara bobot lainnya dianggap konstanta. Contoh: $f(w_1, w_2) = w_1^2 + 3w_2$
+
+- $\partial f/\partial w_1 = 2w_1$ ($w_2$ dianggap angka biasa, jadi turunannya hilang)
+- $\partial f/\partial w_2 = 3$
+
+Gradien adalah gabungan semua turunan parsial dalam satu vektor:
+
+$$
+\nabla f = \left[\frac{\partial f}{\partial w_1}, \frac{\partial f}{\partial w_2}\right] = [2w_1,\ 3]
+$$
+
+Di titik (2, 5), gradiennya [4, 3]. **Gradien selalu menunjuk ke arah naik paling curam.** Karena kita ingin loss turun, model bergerak ke arah kebalikannya. Ini inti dari Bagian 4.
+
+### Chain rule: efek berantai
+
+<Analogi title="Analogi roda gigi">Roda A memutar roda B 2 kali lebih cepat, dan roda B memutar roda C 3 kali lebih cepat. Maka roda A memutar roda C 2 × 3 = 6 kali lebih cepat. Pengaruh berantai dihitung dengan **mengalikan** pengaruh tiap mata rantai.</Analogi>
+
+$$
+\frac{dL}{dw} = \frac{dL}{de}\cdot\frac{de}{dz}\cdot\frac{dz}{dw}
+$$
+
+### Contoh lengkap: satu bobot, satu data
+
+Model sangat sederhana: prediksi = $w \times x$. Datanya $x = 2$ dan target $y = 10$. Bobot awal $w = 3$. Loss-nya kuadrat error: $L = (wx - y)^2$.
+
+**Langkah maju (forward)**, dari kiri ke kanan:
+
+1. z = w × x = 3 × 2 = 6 (prediksi)
+2. e = z − y = 6 − 10 = −4 (error)
+3. L = e² = (−4)² = 16 (loss)
+
+**Langkah mundur (backward)**, turunan dari kanan ke kiri:
+
+1. dL/de = 2e = 2 × (−4) = −8
+2. de/dz = 1 (karena e = z − y)
+3. dz/dw = x = 2 (karena z = w × x)
+4. Kalikan semuanya: dL/dw = −8 × 1 × 2 = **−16**
+
+<BackpropLab />
+
+Cara membacanya: gradien −16 bernilai negatif, artinya **menaikkan w akan menurunkan loss**. Jadi w perlu dinaikkan. Masuk akal, karena prediksi 6 masih jauh di bawah target 10.
+
+Cek dengan numerical gradient: kalau w = 3,01, maka L = (6,02 − 10)² = 15,8404. Perubahannya (15,8404 − 16) / 0,01 = −15,96. Cocok.
+
+Proses mundur inilah yang disebut **backpropagation**. Neural network dengan jutaan bobot melakukan hal yang sama persis: chain rule diterapkan dari loss mundur ke setiap bobot.
+
+### Kode: biarkan PyTorch menghitungnya
+
+```python
+import torch
+
+w = torch.tensor(3.0, requires_grad=True)
+x, y = 2.0, 10.0
+
+L = (w * x - y) ** 2     # forward
+L.backward()             # backward: chain rule otomatis
+
+print(L.item())          # 16.0
+print(w.grad.item())     # -16.0   -> sama dengan hitungan manual
+```
+
+Fitur ini disebut **autograd**. PyTorch mencatat setiap operasi saat forward, lalu menerapkan chain rule saat `backward()` dipanggil. Di Modul 4 kamu akan membuat versi mini autograd sendiri. PyTorch terlalu besar untuk dijalankan di browser, jadi berikut versi Python biasa yang bisa kamu jalankan sekarang untuk mencocokkan gradien manual dengan numerical gradient:
+
+<CodeRunner title="gradient_check.py" code={String.raw`
+def loss(w, x=2.0, y=10.0):
+    return (w * x - y) ** 2
+
+def grad_manual(w, x=2.0, y=10.0):
+    e = w * x - y            # forward
+    return 2 * e * 1 * x     # dL/de * de/dz * dz/dw
+
+def grad_numerik(w, h=1e-5):
+    return (loss(w + h) - loss(w - h)) / (2 * h)
+
+for w in [3.0, 4.0, 5.0]:
+    print(f"w = {w}: manual = {grad_manual(w):7.3f} | numerik = {grad_numerik(w):7.3f}")
+`} />
+
+<Latihan>
+
+1. Hitung turunan $f(x) = 3x^2 + 2x$, lalu cari nilainya di $x = 1$. Cek dengan lab garis singgung (pilih 3x² + 2x). <Cek ans={8} />
+2. Dengan model yang sama (x = 2, y = 10), berapa gradien dL/dw kalau w = 4? Dan kalau w = 5? <Cek ans={-8} unit="w = 4" />
+3. Dari jawaban nomor 2, apa yang terjadi pada gradien saat w makin dekat ke nilai terbaiknya?
+
+<Jawaban>
+
+1. f′(x) = 6x + 2, jadi f′(1) = 8.
+2. w = 4: z = 8, e = −2, dL/dw = 2 × (−2) × 2 = −8. w = 5: z = 10, e = 0, dL/dw = 0.
+3. Gradien mengecil dan menjadi 0 tepat di titik terbaik (w = 5). Gradien nol adalah tanda kita sudah sampai di dasar lembah. Ini sebabnya langkah gradient descent otomatis makin pendek saat mendekati titik optimum.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.turunan} />
+
+</Section>
+
+<Section id="gd" kicker="Bagian 4" title="Gradient descent: menuruni bukit dalam kabut" short="Gradient descent">
+
+<Intinya>Gradient descent adalah cara model belajar. Ulangi terus: hitung gradien, lalu geser bobot sedikit ke arah berlawanan dengan gradien. Lama-lama loss sampai di titik terendah.</Intinya>
+
+### Analoginya
+
+Kamu berdiri di puncak bukit yang tertutup kabut tebal dan ingin turun ke lembah. Kamu tidak bisa melihat lembahnya. Yang bisa kamu lakukan hanyalah meraba tanah di sekitar kaki, mencari arah yang paling menurun, lalu melangkah ke sana. Ulangi sampai tanahnya datar.
+
+| Di bukit | Di model |
+| --- | --- |
+| Ketinggian | Loss (seberapa salah model) |
+| Posisimu | Nilai bobot |
+| Kemiringan tanah | Gradien |
+| Panjang langkah | Learning rate (η) |
+
+### Rumusnya hanya satu baris
+
+$$
+w_{\text{baru}} = w_{\text{lama}} - \eta\cdot\frac{dL}{dw}
+$$
+
+Tanda minus itulah yang membuat model bergerak menjauhi arah naik.
+
+### Hitung manual: melanjutkan contoh Bagian 3
+
+Loss kita $L(w) = (2w - 10)^2$, dengan gradien $dL/dw = 8w - 40$. Jawaban terbaiknya $w = 5$ (karena 2 × 5 = 10). Mulai dari $w = 0$ dengan learning rate $\eta = 0{,}05$.
+
+| Iterasi | w | Gradien (8w − 40) | Langkah (−η × gradien) | w baru |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | −40 | +2,00 | 2,00 |
+| 2 | 2,00 | −24 | +1,20 | 3,20 |
+| 3 | 3,20 | −14,4 | +0,72 | 3,92 |
+| 4 | 3,92 | −8,64 | +0,43 | 4,35 |
+| 5 | 4,35 | −5,18 | +0,26 | 4,61 |
+
+Perhatikan dua hal. Pertama, w terus mendekati 5. Kedua, **langkahnya mengecil sendiri** walaupun learning rate tetap 0,05. Ini terjadi karena gradien mengecil saat mendekati dasar lembah, persis seperti latihan nomor 3 di Bagian 3.
+
+<GradientDescentLab />
+
+### Learning rate: panjang langkah yang menentukan segalanya
+
+<LearningRateChart />
+
+- **Terlalu kecil:** belajarnya lambat sekali dan butuh ribuan iterasi.
+- **Pas:** loss turun cepat dan stabil.
+- **Terlalu besar:** langkahnya melompati lembah, lalu memantul makin jauh. Loss malah naik (divergen). Kalau loss model kamu tiba-tiba jadi `NaN`, tersangka pertama adalah learning rate yang terlalu besar.
+
+<Analogi title="Kenapa 0,25 jadi batasnya?">Untuk loss ini, jarak ke jawaban terbaik setelah satu langkah adalah $(w - 5)$ dikali $(1 - 8\eta)$. Kalau nilai mutlak faktor itu kurang dari 1, jaraknya mengecil setiap langkah. Di $\eta = 0{,}25$ faktornya tepat −1, sehingga w memantul bolak-balik selamanya. Di atas itu, jaraknya membesar. Lab bola di atas menampilkan faktor ini.</Analogi>
+
+### Tiga varian: berapa banyak data per langkah?
+
+Analogi: kamu ingin tahu makanan favorit warga satu kota sebelum membuka warung.
+
+| Varian | Data per langkah | Analogi | Sifat |
+| --- | --- | --- | --- |
+| Batch GD | Seluruh dataset | Survei semua warga dulu, baru memutuskan | Akurat tapi lambat, boros memori |
+| Stochastic GD (SGD) | 1 sampel | Tanya satu orang, langsung putuskan | Cepat tapi arahnya zig-zag |
+| Mini-batch GD | 32–512 sampel | Tanya satu kelompok kecil tiap kali | Kompromi terbaik, standar industri |
+
+<VariantsLab />
+
+Saat kamu menulis `batch_size=32` di PyTorch atau Keras, yang dipakai adalah mini-batch gradient descent.
+
+### Masalah di dunia nyata
+
+Loss neural network bukan satu lembah yang mulus, melainkan pegunungan dengan banyak cekungan.
+
+- **Local minimum:** cekungan kecil yang bukan titik terendah. Model bisa terjebak di sana.
+- **Saddle point:** titik datar seperti pelana kuda. Gradiennya hampir nol, padahal belum di dasar.
+- **Solusi modern:** optimizer seperti Momentum dan Adam menambahkan “inersia” dan learning rate adaptif per bobot. Detailnya dibahas di Modul 4, tapi kamu sudah bisa melihat efeknya di lab ini.
+
+<OptimizerLab />
+
+### Kode
+
+<CodeRunner title="gradient_descent.py" code={String.raw`
+w, lr = 0.0, 0.05
+
+for step in range(1, 11):
+    grad = 8 * w - 40        # dL/dw
+    w = w - lr * grad        # update
+    loss = (2 * w - 10) ** 2
+    print(f"step {step:2d} | w = {w:.4f} | loss = {loss:.4f}")
+# step 10 -> w = 4.9698, loss = 0.0036
+# Coba ganti lr menjadi 0.01, 0.1, 0.25, dan 0.3
+`} />
+
+<Latihan>
+
+1. Dengan η = 0,1 dan mulai dari w = 0, hitung w setelah 2 iterasi. <Cek ans={4.8} tol={0.001} />
+2. Dengan η = 0,25, hitung 4 iterasi pertama. Apa yang aneh?
+3. Kenapa mini-batch lebih populer daripada batch penuh untuk dataset jutaan baris?
+
+<Jawaban>
+
+1. w₁ = 0 − 0,1 × (−40) = 4. w₂ = 4 − 0,1 × (32 − 40) = 4,8. Lebih cepat daripada η = 0,05.
+2. w bolak-balik 0 → 10 → 0 → 10 selamanya. Langkahnya pas sekali melompati lembah ke sisi seberang, lalu kembali lagi. Loss tidak pernah turun. Dengan η sedikit di atas 0,25, pantulannya makin jauh dan loss meledak.
+3. Seluruh dataset belum tentu muat di memori GPU, dan satu langkah butuh waktu lama. Mini-batch memberi update sering dengan estimasi gradien yang cukup akurat, dan sedikit noise-nya justru membantu keluar dari local minimum.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.gd} />
+
+</Section>
+
+<Section id="prob" kicker="Bagian 5" title="Probabilitas & statistik: bahasa ketidakpastian" short="Probabilitas">
+
+<Intinya>Model AI tidak pernah 100% yakin. Probabilitas adalah cara mengukur keyakinan itu, dan loss function yang kamu pakai setiap hari (MSE, cross-entropy) sebenarnya lahir dari probabilitas.</Intinya>
+
+### Mean, variance, standar deviasi
+
+Dua kelas punya rata-rata nilai ujian yang sama, yaitu 75.
+
+- **Kelas A:** 74, 75, 75, 76, sangat seragam
+- **Kelas B:** 50, 60, 90, 100, sangat beragam
+
+Rata-rata (mean) saja tidak cukup menggambarkan data. **Variance** mengukur seberapa jauh data menyebar dari rata-ratanya, dan **standar deviasi** adalah akar dari variance, sehingga satuannya sama dengan data aslinya.
+
+$$
+\sigma^2 = \frac{1}{n}\sum_{i=1}^{n}(x_i - \mu)^2
+$$
+
+Untuk Kelas A, selisih dari 75 adalah −1, 0, 0, 1. Variance-nya (1 + 0 + 0 + 1) / 4 = 0,5, dan standar deviasinya ≈ 0,71. Untuk Kelas B, selisihnya −25, −15, 15, 25. Variance-nya (625 + 225 + 225 + 625) / 4 = 1.700 / 4 = 425, dan standar deviasinya √425 ≈ 20,6.
+
+<VarianceLab />
+
+Di mana ini dipakai: standardisasi fitur ($z = (x - \mu)/\sigma$), BatchNorm dan LayerNorm di neural network, serta deteksi anomali (“nilai ini 3σ dari rata-rata, mencurigakan”).
+
+### Distribusi yang wajib dikenal
+
+| Distribusi | Menggambarkan | Muncul di AI sebagai |
+| --- | --- | --- |
+| Bernoulli | Satu kejadian ya/tidak | Output sigmoid: P(churn) = 0,8 |
+| Kategorikal | Satu pilihan dari banyak kelas | Output softmax: P(kucing) = 0,7, P(anjing) = 0,2, … |
+| Normal (Gaussian) | Nilai kontinu yang berkumpul di tengah | Asumsi noise di regresi, inisialisasi bobot |
+| Uniform | Semua nilai sama peluangnya | Random search hyperparameter |
+
+Distribusi normal punya aturan praktis **68–95–99,7**: sekitar 68% data berada dalam 1σ dari rata-rata, 95% dalam 2σ, dan 99,7% dalam 3σ.
+
+<NormalLab />
+
+### Probabilitas bersyarat dan teorema Bayes
+
+$P(A \mid B)$ dibaca “peluang A, kalau kita sudah tahu B terjadi”. Teorema Bayes memungkinkan kita membalik arah syaratnya:
+
+$$
+P(A \mid B) = \frac{P(B \mid A)\cdot P(A)}{P(B)}
+$$
+
+**Contoh fraud detection.** Hanya 1% transaksi yang fraud. Model kamu menangkap 95% fraud (recall 95%), tapi juga salah menandai 5% transaksi normal. Kalau model membunyikan alarm, berapa peluang transaksi itu benar-benar fraud?
+
+Kebanyakan orang menjawab sekitar 95%. Mari hitung dengan 10.000 transaksi supaya lebih mudah dibayangkan:
+
+- 100 transaksi fraud, dan 95 di antaranya terdeteksi
+- 9.900 transaksi normal, dan 5% atau 495 di antaranya salah dianggap fraud
+- Total alarm = 95 + 495 = 590
+- Yang benar-benar fraud = 95 / 590 ≈ **16%**
+
+<BayesLab />
+
+Hanya 16%! Ini bukan karena modelnya buruk, melainkan karena fraud memang sangat langka. Inilah alasan kenapa pada data tidak seimbang kamu harus melihat **precision dan PR-AUC**, bukan hanya akurasi atau recall. Kita bahas lebih dalam di Modul 3.
+
+### Maximum Likelihood Estimation (MLE)
+
+MLE menjawab pertanyaan: **parameter mana yang paling masuk akal menghasilkan data yang kita lihat?**
+
+Contoh: koin dilempar 10 kali dan keluar 7 angka. Berapa peluang koin ini menghasilkan angka? Tebakan paling masuk akal adalah p = 0,7, karena dengan p = 0,7 hasil “7 dari 10” paling mungkin terjadi. Itulah MLE.
+
+<MleLab />
+
+Sekarang bagian yang paling penting:
+
+| Kalau kita mengasumsikan… | …maka memaksimalkan likelihood sama dengan meminimalkan | Dipakai untuk |
+| --- | --- | --- |
+| Error berdistribusi normal | **MSE** (Mean Squared Error) | Regresi, misalnya harga rumah |
+| Output berdistribusi Bernoulli atau kategorikal | **Cross-entropy** | Klasifikasi, misalnya churn, fraud, dan next-token prediction di LLM |
+
+Jadi loss function bukan rumus yang dipilih asal-asalan. Keduanya adalah MLE yang ditulis dalam bentuk lain.
+
+### Cross-entropy: menghukum keyakinan yang salah
+
+Untuk satu sampel, cross-entropy = −ln(probabilitas yang diberikan model untuk jawaban yang benar).
+
+| Probabilitas untuk jawaban benar | Loss (−ln p) | Artinya |
+| ---: | ---: | --- |
+| 0,9 | 0,11 | Yakin dan benar, hukuman kecil |
+| 0,5 | 0,69 | Ragu-ragu |
+| 0,1 | 2,30 | Yakin tapi salah, hukuman besar |
+
+<CrossEntropyLab />
+
+Semakin yakin model pada jawaban yang salah, semakin besar hukumannya, dan kenaikannya tajam. Saat LLM dilatih, yang diminimalkan adalah cross-entropy untuk setiap token berikutnya.
+
+### Kode
+
+<CodeRunner title="probabilitas.py" code={String.raw`
+import numpy as np
+
+kelas_b = np.array([50, 60, 90, 100])
+print(kelas_b.mean(), kelas_b.var(), round(kelas_b.std(), 2))   # 75.0 425.0 20.62
+
+# Bayes: fraud detection
+p_fraud, recall, fpr = 0.01, 0.95, 0.05
+p_alarm = recall * p_fraud + fpr * (1 - p_fraud)
+print(round(recall * p_fraud / p_alarm, 3))           # 0.161
+
+# Cross-entropy
+for p in [0.9, 0.5, 0.1]:
+    print(p, round(-np.log(p), 2))                    # 0.11, 0.69, 2.3
+`} />
+
+<Latihan>
+
+1. Fitur gaji punya rata-rata 8 juta dan standar deviasi 2 juta. Berapa nilai z untuk gaji 14 juta? Apakah itu termasuk anomali? <Cek ans={3} />
+2. Pada contoh fraud, bagaimana kalau model berhasil menurunkan salah alarm menjadi 1% (recall tetap 95%)? Berapa precision-nya sekarang, dalam persen? <Cek ans={49} tol={0.6} unit="%" />
+3. Model memberi probabilitas 0,01 untuk kelas yang benar. Berapa kira-kira loss-nya, dan kenapa ini masalah?
+
+<Jawaban>
+
+1. z = (14 − 8) / 2 = 3. Nilai itu berada 3σ dari rata-rata, dan hanya sekitar 0,3% data yang sejauh itu, jadi layak dicurigai sebagai anomali.
+2. Salah alarm = 1% × 9.900 = 99. Precision = 95 / (95 + 99) ≈ 49%. Menekan false positive ternyata jauh lebih berpengaruh daripada menaikkan recall.
+3. −ln(0,01) ≈ 4,6. Model sangat yakin pada jawaban yang salah, sehingga hukumannya besar dan gradiennya mendorong koreksi yang kuat.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.prob} />
+
+</Section>
+
+<Section id="proyek" kicker="Mini-project" title="Linear regression dari nol dengan NumPy" short="Mini-project">
+
+<Intinya>Kamu akan membangun model prediksi harga rumah tanpa scikit-learn, hanya dengan NumPy. Kelima bagian sebelumnya dipakai sekaligus di sini, dan hasilnya terbukti sama dengan solusi matematis yang pasti.</Intinya>
+
+### Rencana
+
+<Plan />
+
+Karena kita yang membuat aturannya (harga = 6 × luas + 40 × kamar + 150, ditambah noise), kita bisa tahu pasti apakah model berhasil belajar.
+
+<LinRegLab />
+
+### Kode lengkap
+
+<CodeRunner title="linreg_scratch.py" code={String.raw`
+import numpy as np
+
+# 1. Buat data sintetis: harga rumah (juta) dari luas (m2) dan jumlah kamar
+rng = np.random.default_rng(42)
+n = 200
+luas = rng.uniform(30, 150, n)
+kamar = rng.integers(1, 5, n)
+harga = 6 * luas + 40 * kamar + 150 + rng.normal(0, 30, n)   # "aturan asli" + noise
+
+X = np.column_stack([luas, kamar])   # shape (200, 2)
+y = harga                            # shape (200,)
+
+# 2. Standardisasi fitur: supaya gradient descent stabil
+mu, sigma = X.mean(axis=0), X.std(axis=0)
+X_std = (X - mu) / sigma
+
+# 3. Inisialisasi parameter
+w = np.zeros(2)
+b = 0.0
+lr = 0.1
+history = []
+
+# 4. Training loop: forward -> loss -> gradien -> update
+for epoch in range(200):
+    y_pred = X_std @ w + b               # perkalian matriks
+    error = y_pred - y
+    loss = (error ** 2).mean()           # MSE
+
+    grad_w = 2 * X_std.T @ error / n     # turunan MSE terhadap w
+    grad_b = 2 * error.mean()            # turunan MSE terhadap b
+
+    w -= lr * grad_w                     # gradient descent
+    b -= lr * grad_b
+    history.append(loss)
+
+    if epoch % 40 == 0:
+        print(f"epoch {epoch:3d} | MSE = {loss:10.1f}")
+
+# 5. Kembalikan bobot ke skala asli agar bisa dibaca
+w_asli = w / sigma
+b_asli = b - (w_asli * mu).sum()
+print(f"\nGradient descent : harga = {w_asli[0]:.2f}*luas + {w_asli[1]:.2f}*kamar + {b_asli:.2f}")
+
+# 6. Bandingkan dengan solusi pasti (least squares)
+X_b = np.column_stack([X, np.ones(n)])
+sol, *_ = np.linalg.lstsq(X_b, y, rcond=None)
+print(f"Least squares    : harga = {sol[0]:.2f}*luas + {sol[1]:.2f}*kamar + {sol[2]:.2f}")
+
+# 7. Prediksi rumah baru: 50 m2, 3 kamar
+rumah_baru = (np.array([50, 3]) - mu) / sigma
+print(f"\nPrediksi rumah 50 m2, 3 kamar: {rumah_baru @ w + b:.0f} juta")
+`} />
+
+Output yang diharapkan: MSE turun dari sekitar 663.799 ke sekitar 895, bobot gradient descent dan least squares sama-sama 5,96 × luas + 40,49 × kamar + 153,47, dan prediksi rumah 50 m² 3 kamar sekitar 573 juta.
+
+### Cara membaca hasilnya
+
+- **Model menemukan aturan aslinya.** Bobot 5,96 dan 40,49 sangat dekat dengan 6 dan 40 yang kita tanam. Selisih kecilnya berasal dari noise acak.
+- **Gradient descent = least squares.** Dua cara yang sangat berbeda menghasilkan angka yang sama persis. Ini bukti loop yang kamu tulis sudah benar.
+- **MSE berhenti di sekitar 895, bukan 0.** Noise yang kita tambahkan punya standar deviasi 30, dan 30² = 900. Model tidak mungkin menebak noise acak, jadi 895 adalah batas terbaik yang bisa dicapai. Di dunia nyata, batas ini disebut *irreducible error*.
+- Baris `grad_w = 2 * X_std.T @ error / n` adalah turunan MSE terhadap semua bobot sekaligus. Transpose (Bagian 2) dipakai agar ukurannya cocok: (2 × 200) · (200,) = (2,).
+
+<Latihan title="Tantangan (pilih minimal dua)">
+
+1. Hapus langkah standardisasi dan pakai `X` mentah. Apa yang terjadi pada loss dengan `lr = 0.1`? Berapa `lr` yang membuatnya stabil lagi? Tebak dulu dengan lab di atas, lalu buktikan di kode.
+2. Plot `history` dengan matplotlib. Pakai skala log di sumbu-y supaya penurunannya terlihat jelas.
+3. Ubah menjadi mini-batch gradient descent dengan `batch_size = 32`. Bandingkan bentuk kurva loss-nya dengan versi batch penuh.
+4. Tambahkan fitur ketiga, misalnya jarak ke pusat kota, dengan pengaruh negatif pada harga. Pastikan model menemukan bobot negatifnya.
+5. Tulis ulang training loop dengan PyTorch (`requires_grad=True` dan `loss.backward()`) di Colab, lalu cek apakah hasilnya sama.
+
+Simpan mini-project ini di GitHub dengan README singkat. Proyek ini bukti bahwa kamu paham apa yang terjadi di balik `model.fit()`, dan cukup sering ditanyakan di interview.
+
+</Latihan>
+
+</Section>
+
+<Section id="ringkasan" kicker="Penutup" title="Ringkasan, kesalahan umum, dan cek pemahaman" short="Ringkasan">
+
+<Intinya>Model belajar dengan cara mengubah data menjadi vektor, mengolahnya dengan perkalian matriks, mengukur kesalahan lewat loss yang lahir dari probabilitas, lalu memperbaiki bobot memakai gradien. Satu siklus itulah yang diulang jutaan kali.</Intinya>
+
+### Satu tabel untuk diingat
+
+| Konsep | Satu kalimat | Akan muncul lagi di |
+| --- | --- | --- |
+| Vektor & cosine similarity | Data sebagai titik, kemiripan sebagai arah | Embedding, RAG (Modul 6) |
+| Perkalian matriks | Banyak dot product sekaligus | Setiap layer neural network (Modul 4), attention (Modul 5) |
+| Aturan ukuran (m×n)(n×p) | Angka tengah harus sama | Debugging PyTorch setiap hari |
+| Turunan & chain rule | Pengaruh berantai = dikalikan | Backpropagation (Modul 4) |
+| Gradient descent | Melangkah berlawanan arah gradien | Semua proses training |
+| Learning rate | Panjang langkah | Tuning hyperparameter, fine-tuning (Modul 8) |
+| Bayes | Kejadian langka membuat precision rendah | Evaluasi model fraud/churn (Modul 3) |
+| MLE → MSE / cross-entropy | Loss function adalah probabilitas yang disamarkan | Training regresi, klasifikasi, LLM |
+
+### Kesalahan umum
+
+- **Lupa feature scaling** sebelum gradient descent atau model berbasis jarak. Gejalanya: loss naik-turun liar atau training sangat lambat.
+- **Learning rate terlalu besar.** Gejalanya: loss meledak atau `NaN`. Turunkan 10 kali lipat dan coba lagi.
+- **Salah membaca tanda gradien.** Gradien menunjuk arah naik, jadi update bobot selalu memakai tanda minus.
+- **Hanya melihat akurasi pada data tidak seimbang.** Ingat contoh fraud: recall 95% hanya menghasilkan precision 16%.
+- **Menganggap loss harus mencapai 0.** Selalu ada noise yang tidak bisa ditebak. Loss yang terlalu kecil di data latih justru bisa jadi tanda overfitting.
+
+### Cek pemahaman (gaya pertanyaan interview)
+
+Jawab dengan kalimatmu sendiri dulu, seolah sedang menjelaskan ke teman, baru buka jawabannya.
+
+<Latihan title="Pertanyaan">
+
+1. Jelaskan gradient descent kepada orang yang tidak paham matematika.
+2. Kenapa cosine similarity lebih sering dipakai untuk embedding daripada jarak Euclidean?
+3. Apa hubungan backpropagation dengan chain rule?
+4. Kenapa klasifikasi memakai cross-entropy, bukan MSE?
+5. Loss model kamu tiba-tiba menjadi `NaN` di epoch ke-3. Apa tiga hal pertama yang kamu cek?
+
+<Jawaban>
+
+1. Bayangkan turun dari bukit berkabut. Kamu meraba arah yang paling menurun, melangkah sedikit, lalu mengulanginya sampai tanahnya datar. Ketinggian adalah error model, langkah adalah perubahan bobot.
+2. Cosine hanya membandingkan arah, atau makna, dan tidak terpengaruh panjang vektor. Panjang embedding sering dipengaruhi hal seperti panjang teks atau frekuensi kata, yang tidak berhubungan dengan makna.
+3. Backpropagation adalah penerapan chain rule secara sistematis dari loss mundur ke setiap bobot. Gradien setiap layer dihitung dengan mengalikan gradien dari layer setelahnya, sehingga semua gradien didapat dalam satu kali jalan mundur.
+4. Cross-entropy adalah MLE untuk output probabilistik. Ia menghukum keras prediksi yang yakin tapi salah, dan gradiennya tetap besar saat model sangat salah. Kalau MSE dipasang setelah sigmoid, gradiennya bisa sangat kecil justru saat model paling salah, sehingga belajarnya lambat. Lab cross-entropy di Bagian 5 menunjukkan ini.
+5. (a) Learning rate terlalu besar, (b) data mengandung NaN atau nilai ekstrem dan belum di-scaling, (c) operasi yang tidak stabil secara numerik, misalnya log(0) atau pembagian dengan nol di loss buatan sendiri.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.akhir} />
+
+### Sebelum lanjut ke Modul 2
+
+<Checklist items={[
+  'Aku bisa menghitung dot product dan cosine similarity dengan tangan',
+  'Aku bisa menentukan ukuran output dari perkalian dua matriks',
+  'Aku bisa menghitung gradien satu bobot dengan chain rule',
+  'Aku bisa menjelaskan efek learning rate yang terlalu kecil dan terlalu besar',
+  'Aku paham kenapa precision bisa rendah walaupun recall tinggi',
+  'Mini-project linear regression sudah jalan dan diunggah ke GitHub',
+]} />
+
+**Selanjutnya, Modul 2 — Python & CS untuk AI Engineer:** vektorisasi NumPy (kenapa loop lambat), struktur proyek yang rapi, testing, dan async untuk memanggil API LLM secara paralel.
+
+</Section>

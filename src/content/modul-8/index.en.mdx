@@ -1,0 +1,907 @@
+import { Section, Intinya, Analogi, Target, Latihan, Jawaban, Cek, Quiz, Checklist } from '../../components/mdx/Blocks'
+import { CodeRunner } from '../../components/mdx/Code'
+import { ChooseLab, WarungLab, TradeoffLab, SvdLab, LoraLab, MaskingLab, QuantLab, GpuMemoryLab } from '../../components/labs/modul8'
+import { QUIZ } from './quiz.en'
+
+<Section id="pengantar" kicker="Introduction" title="Adapting a model to your needs" short="Introduction">
+
+A pretrained model knows a lot in general, but nothing about your specifics: your company's report format, your brand's voice, or the technical terms of your domain. This module is about **adapting a model** to those needs: when a prompt or RAG is enough, when you need fine-tuning, how LoRA makes fine-tuning far cheaper, and how quantization fits a large model onto a small device.
+
+| Question | Covered in |
+| --- | --- |
+| When do you use prompting, RAG, or fine-tuning? | Part 1 |
+| What happens when a model is fine-tuned, and why can it "forget"? | Part 2 |
+| How does LoRA work, and why is it efficient? | Part 3 |
+| How does a model learn to follow instructions? | Part 4 |
+| How can a large model fit into a small memory? | Part 5 |
+| How much memory does fine-tuning need? | Part 6 |
+| How do you evaluate the result of fine-tuning? | Part 7 |
+
+### About the experiments in this module
+
+Every experiment really runs, using the mini-GPT from Module 5 (349 thousand parameters) as the "pretrained model". Its new task: learn the prices of 8 dishes at a small food stall (a *warung*), knowledge the model does not have at all. The scale is small so it runs on a CPU in seconds, but the phenomena are the same as with real LLMs.
+
+**A note on language:** the mini-GPT was trained on simple Indonesian sentences, so the stall data is Indonesian too. "Pembeli bertanya harga bakso. Penjual menjawab dua belas ribu." means "The buyer asks the price of bakso (meatball soup). The seller answers twelve thousand (rupiah)." The labs translate the few words that matter.
+
+Several labs run the results right in your browser: the pretrained mini-GPT, two full fine-tuning checkpoints, and a 37 KB LoRA adapter that is merged into the pretrained weights in your browser. The quantization lab re-quantizes the mini-GPT in your browser every time you move the slider.
+
+<Target>**Goal of this module:** you can choose between prompting, RAG, and fine-tuning for clear reasons, write LoRA from scratch, work out the memory fine-tuning needs, and keep a model from forgetting what it could already do.</Target>
+
+</Section>
+
+<Section id="pilih" kicker="Part 1" title="Prompting, RAG, or fine-tuning?" short="Choosing a technique">
+
+<Intinya>These three techniques solve different problems. Prompting sets **what is being asked**, RAG supplies **knowledge** when it is needed, and fine-tuning changes the model's **behavior** permanently. Always start with the cheapest, and move up only when it is shown to be necessary.</Intinya>
+
+<Analogi title="A new employee">
+
+- **Prompting:** a clear briefing before every task
+- **RAG:** access to the company's filing cabinet, so they can look up the latest information themselves
+- **Fine-tuning:** a month of intensive training, so their working habits change
+
+You would not send an employee on a month of training just so they know this week's product prices. You would hand them the latest price list.
+
+</Analogi>
+
+### A decision table
+
+| Need | Main choice | Why |
+| --- | --- | --- |
+| A specific answer format or tone | Prompting first, fine-tuning if the prompt is not consistent enough | Prompts are cheap and quick to change |
+| Knowledge that changes often (prices, policies, stock) | RAG | Just update the documents; you get citations |
+| A very large body of private knowledge | RAG | It does not fit in a prompt, and it has to stay updatable |
+| A style or behavior that must be consistent across thousands of calls | Fine-tuning | A long prompt on every call is expensive and can still drift |
+| A narrow, very frequent task with many labeled examples | Fine-tuning a small model | Cheaper and faster than a large model with a long prompt |
+| Very specialized language or domain terms | Fine-tuning (sometimes plus RAG) | The model needs to "get used to" the language patterns |
+
+<ChooseLab />
+
+### Combinations are normal
+
+Production systems often use all three: the model is fine-tuned to follow the company's format and style consistently, RAG supplies fresh facts, and the prompt sets the details of each request.
+
+### A small piece of evidence from the experiment
+
+The pretrained mini-GPT is asked "Pembeli bertanya harga bakso. Penjual menjawab ..." ("The buyer asks the price of bakso. The seller answers ..."). Its accuracy is **0%** across the 8 dishes, and its loss on the stall data is 4.771, very high. The model can only continue patterns it has seen. New knowledge has to be supplied, either through the context (RAG) or through training (fine-tuning).
+
+<Latihan>
+
+1. A bank wants its chatbot to always answer in a three-bullet format with polite language, and to answer based on the latest interest rates, which change every month. Which techniques do you use?
+2. Why is fine-tuning a poor way to teach product prices that change every week?
+3. Give one reason to fine-tune a small model instead of using a large model with a long prompt.
+
+<Jawaban>
+
+1. Prompting for the format and tone (fine-tuning if the prompt is not consistent enough), plus RAG for the latest interest rates. The rates are **not** put in through fine-tuning, because they will be out of date next month.
+2. Every price change would require retraining, which is slow and expensive. The model also cannot show its source, and it might mix old and new prices. With RAG you just update the documents.
+3. Cost and latency. For a narrow task that runs millions of times, a small fine-tuned model can be far cheaper and faster, with no need to send a long prompt on every call.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.pilih} />
+
+</Section>
+
+<Section id="transfer" kicker="Part 2" title="Transfer learning and full fine-tuning" short="Fine-tuning & forgetting">
+
+<Intinya>Fine-tuning continues training a pretrained model on far less new data. The model does not learn from scratch, because it already understands language. The risk is *catastrophic forgetting*: old abilities can break while the model focuses on the new data. The right learning rate and mixing in old data are the main remedies.</Intinya>
+
+### Transfer learning: not starting from zero
+
+<Analogi title="A specialist doctor">A general practitioner who trains as a cardiologist does not relearn anatomy from the start. They build on what they already know.</Analogi>
+
+That is what happens in fine-tuning. The pretrained model already knows spelling, sentence patterns, and language structure. Fine-tuning only has to teach the new part.
+
+### Experiment: teaching the stall's prices
+
+New data: 300 sentences like "Pembeli bertanya harga sate ayam. Penjual menjawab dua puluh lima ribu." ("The buyer asks the price of chicken satay. The seller answers twenty-five thousand."). Every model is trained for 300 steps, then measured four ways:
+
+- **New loss:** how well the model predicts stall sentences it has never seen
+- **Price accuracy:** the greedy answer for 8 dishes, right or wrong
+- **Old loss:** how well the model still predicts everyday sentences from its original corpus (before fine-tuning: 0.269)
+- **Trained parameters**
+
+| Method | Trained parameters | New loss | Price accuracy | Old loss |
+| --- | --- | --- | --- | --- |
+| No fine-tuning | 0 | 4.771 | 0% | 0.269 |
+| From scratch (random weights) | 348,611 | 0.131 | 100% | **5.556** |
+| Full fine-tuning | 348,611 | **0.118** | 100% | 1.738 |
+| LoRA r = 4 | 18,432 | 0.135 | 100% | 2.449 |
+
+How to read it:
+
+- **The model trained from scratch** learns the prices well, but cannot form language at all outside the stall data: its old loss is 5.556, worse than guessing at random (ln 35 ≈ 3.56). 300 sentences are far too few to learn a language.
+- **Full fine-tuning** gets the best new loss thanks to the language knowledge from pretraining. But its old loss rises from 0.269 to 1.738. The model starts to forget everyday sentences.
+- **LoRA** trains only 5.3% of the parameters and still reaches 100% accuracy. In this experiment it actually forgets more, because it was trained with a higher learning rate.
+
+Try it yourself. The next lab runs the pretrained model, full fine-tuning, LoRA, and full fine-tuning with replay (covered below). Ask for a price, then give the start of an everyday sentence such as "Ani minum" ("Ani drinks"). A model that has forgotten slips prices into ordinary sentences.
+
+<WarungLab />
+
+### Learning versus forgetting: a real trade-off
+
+| Variant | Price accuracy | Old loss |
+| --- | --- | --- |
+| Full FT, lr 1e-3 | 100% | 1.738 |
+| Full FT, lr 3e-4 | 62% | 1.004 |
+| LoRA r = 4, lr 5e-3 | 100% | 2.449 |
+| LoRA r = 4, lr 2e-3 | 62% | 1.946 |
+| LoRA r = 4, lr 1e-3 | 0% | 1.480 |
+| **Full FT, lr 1e-3 + 25% old data** | **100%** | **0.300** |
+| LoRA r = 4, lr 5e-3 + 25% old data | 38% | 0.335 |
+
+<TradeoffLab />
+
+Three important lessons:
+
+1. **The learning rate sets the balance.** A small learning rate reduces forgetting, but the new knowledge is not absorbed in 300 steps either.
+2. **Mixing in old data (replay) works very well.** With 25% old data in every batch, full fine-tuning stays 100% accurate and its old loss is only 0.300, almost the same as before fine-tuning. The model keeps "rehearsing old lessons" while learning new ones.
+3. **LoRA is not a guarantee against forgetting.** Some studies report that LoRA tends to forget less, but also learns less. In this small experiment, the result depends heavily on the learning rate. Measure it on your own case.
+
+Replay takes only a few extra lines in the training loop:
+
+```python
+n_old = int(32 * old_share)                            # e.g. 25% of a batch of 32 = 8 examples
+for _ in range(steps):
+    xb, yb = batch_from(train_B, gen, 32 - n_old)      # stall data
+    if n_old:
+        xa, ya = batch_from(mg.train_data, gen, n_old)   # old data (the original corpus)
+        xb, yb = torch.cat([xb, xa]), torch.cat([yb, ya])
+    _, loss = model(xb, yb)
+    opt.zero_grad(); loss.backward(); opt.step()
+```
+
+<Latihan>
+
+1. Why can't a model trained from scratch on 300 sentences form language well?
+2. After fine-tuning to answer legal questions, your chatbot can no longer write a decent email. What is this called, and what would you try?
+3. Why does replay barely lower price accuracy for full fine-tuning, but lower it for LoRA within 300 steps?
+
+<Jawaban>
+
+1. Language takes a huge amount of data to learn. 300 sentences with very limited patterns are only enough to memorize those patterns. The pretrained model already learned language from a much larger corpus, so fine-tuning only has to add a little.
+2. **Catastrophic forgetting.** Mix general data (for example, email-writing examples) into the fine-tuning data, lower the learning rate or the number of epochs, consider methods such as LoRA, and always evaluate general abilities after fine-tuning, not only the new task.
+3. With replay, only 75% of each batch is stall data, so there is less signal for the new task. Full fine-tuning has far more capacity and still absorbs it within 300 steps. LoRA r = 4, with its small capacity, needs more steps to reach the same accuracy.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.transfer} />
+
+</Section>
+
+<Section id="lora" kicker="Part 3" title="LoRA from the inside" short="LoRA">
+
+<Intinya>LoRA (*Low-Rank Adaptation*) freezes all the original weights and learns only the "change", in the form of two small matrices, A and B. The core idea: the change needed to adapt a model turns out to be representable with just a few directions. As a result, the number of trained parameters drops dramatically, memory use falls sharply, and one base model can be shared by many adapters.</Intinya>
+
+### Evidence that the change is "low-rank"
+
+Take the difference between the weights before and after full fine-tuning (ΔW), then decompose it with SVD (Module 1). The question: how many "directions" are needed to capture most of that change?
+
+<SvdLab />
+
+In every layer of the mini-GPT, **4 of 96 directions** (about 4%) already capture **22–40%** of the change. For comparison, the top 4 directions of a random matrix capture only 9–15%. The change from fine-tuning really is concentrated in a few directions, and LoRA exploits this.
+
+### The formula
+
+$$
+W' = W + \Delta W = W + \frac{\alpha}{r} B A,
+\qquad A \in \mathbb{R}^{r \times d_{\text{in}}}, \quad B \in \mathbb{R}^{d_{\text{out}} \times r}
+$$
+
+- **W** is frozen and not trained
+- **A** is initialized randomly, **B** is initialized to **zero**, so at the start of training BA = 0 and the model is exactly the original
+- **r** (the rank) is usually small, for example 4–64
+- **α/r** is a scale, so changing r does not require retuning the learning rate
+
+<Analogi title="Revision notes">Instead of reprinting the whole textbook (full fine-tuning), you stick a few revision notes on the important pages. The original book stays intact, and the same notes can be removed or swapped for others.</Analogi>
+
+### The implementation is a dozen lines
+
+```python
+class LoRALinear(nn.Module):
+    def __init__(self, base: nn.Linear, r: int = 4, alpha: float = 8.0) -> None:
+        super().__init__()
+        self.base = base
+        for p in self.base.parameters():
+            p.requires_grad = False                                   # pretrained weights are frozen
+        self.A = nn.Parameter(torch.randn(r, base.in_features) / math.sqrt(base.in_features))
+        self.B = nn.Parameter(torch.zeros(base.out_features, r))     # zero: the model starts unchanged
+        self.scale = alpha / r
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.base(x) + (x @ self.A.T @ self.B.T) * self.scale   # W x + (B A) x * scale
+```
+
+A NumPy version you can run right here, with the same logic:
+
+<CodeRunner title="lora_numpy.py" code={String.raw`
+"""LoRA with NumPy: the original weights are frozen, only A and B are trained."""
+import numpy as np
+
+rng = np.random.default_rng(0)
+d_in, d_out, r, alpha = 96, 288, 4, 8.0
+W = rng.normal(0, 0.1, (d_out, d_in))                  # pretrained weights (frozen)
+A = rng.normal(0, 1, (r, d_in)) / np.sqrt(d_in)        # random
+B = np.zeros((d_out, r))                               # zero: the model starts unchanged
+scale = alpha / r
+
+
+def lora_forward(x):
+    return x @ W.T + (x @ A.T @ B.T) * scale           # W x + (B A) x * scale
+
+
+x = rng.normal(size=(5, d_in))
+print("same as the original at start:", np.allclose(lora_forward(x), x @ W.T))
+
+B = rng.normal(size=(d_out, r))                        # pretend it has been trained
+W_merged = W + B @ A * scale                           # merge: no extra cost at inference
+print("identical after merging      :", np.allclose(lora_forward(x), x @ W_merged.T))
+print("rank of the change (B A)     :", np.linalg.matrix_rank(B @ A))
+print(f"trained parameters: {A.size + B.size:,} of {W.size:,} ({(A.size + B.size) / W.size:.1%})")
+`} />
+
+```text
+same as the original at start: True
+identical after merging      : True
+rank of the change (B A)     : 4
+trained parameters: 1,536 of 27,648 (5.6%)
+```
+
+After training, BA can be **merged** into W (`merge`), so inference is as fast as the original model with no extra layers.
+
+<LoraLab />
+
+### How much rank do you need?
+
+LoRA is attached to all four linear layers in each block (Q/K/V, the attention projection, and both FFN layers), then trained for 300 steps with α = 2r:
+
+| Rank | Trained parameters | Share of total | New loss | Price accuracy |
+| --- | --- | --- | --- | --- |
+| r = 1 | 4,608 | 1.3% | 0.242 | 0% |
+| **r = 4** | **18,432** | **5.3%** | **0.135** | **100%** |
+| r = 16 | 73,728 | 21.1% | 0.130 | 88% |
+
+Rank 1 is too small to hold 8 dish–price pairs. Rank 4 is enough. Rank 16 is no better for a task this small. In real LLMs, ranks of 8–64 are common, and the best choice is found by experiment.
+
+### Why LoRA matters so much for LLMs
+
+- **Much smaller training memory.** Gradients and Adam state are stored only for the LoRA parameters (Part 6).
+- **Cheap storage.** A LoRA adapter for a model with billions of parameters is usually tens to hundreds of MB, not tens of GB. The mini-GPT adapter in this module is just 37 KB.
+- **Many adapters, one base model.** One server can load a single base model and switch adapters for different clients or tasks.
+- **QLoRA:** the base model is stored in 4-bit (Part 5), while the LoRA adapter is trained in higher precision. This makes it possible to fine-tune a large model on a single GPU.
+
+<Latihan>
+
+1. A 4,096 × 4,096 linear layer gets LoRA with r = 8. How many parameters are trained? <Cek ans={65536} tol={0.5} />
+2. Why is B initialized to zero rather than randomly?
+3. You have 20 clients that each need a different writing style. Why is LoRA more practical than 20 fully fine-tuned models?
+
+<Jawaban>
+
+1. A: 8 × 4,096 = 32,768, B: 4,096 × 8 = 32,768, a total of **65,536** parameters, about **0.39%** of the layer's 16,777,216 parameters.
+2. So that BA = 0 at the start, which makes the untrained model identical to the pretrained one. Training begins from a point that is already good. If both were random, the model would be disrupted before it learned anything.
+3. You need one base model plus 20 small adapters, not 20 full copies of the model at tens of GB each. Adapters load and swap quickly, and training each one is far cheaper.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.lora} />
+
+</Section>
+
+<Section id="instruksi" kicker="Part 4" title="Instruction tuning and alignment" short="Instruction tuning">
+
+<Intinya>A pretrained model is only good at continuing text. To follow instructions, it is trained on pairs of instructions and good answers (instruction tuning, or SFT), then often aligned further with human preferences. Data quality matters far more than quantity.</Intinya>
+
+### From "continuing text" to "following instructions"
+
+A pretrained model given "Write three study tips" might continue with "... and three cooking tips, plus ..." because lists of questions often appear one after another on the internet. After instruction tuning, the model learns that the text after an instruction should be an **answer** to that instruction.
+
+### Data format
+
+Instruction tuning data is pairs of instructions and answers, often in a conversation format:
+
+```text
+<system>You are TokoKita's friendly, concise customer service assistant.</system>
+<user>How long is the return window?</user>
+<assistant>Returns can be requested up to 7 days after the parcel is received.</assistant>
+```
+
+Every model has its own *chat template*, special tokens that mark the roles. When fine-tuning, use exactly the same template the model uses.
+
+### Loss masking: learning only from the answer
+
+The model does not need to learn to "write the user's question". The loss is computed only on the answer tokens, by giving the instruction tokens the label −100. PyTorch's `cross_entropy` ignores that value automatically.
+
+```python
+label = y.clone()
+label[0, : len(instruction) - 1] = -100          # -100 = ignored by cross_entropy
+loss = F.cross_entropy(logits.view(-1, logits.size(-1)), label.view(-1), ignore_index=-100)
+```
+
+You can run the labeling logic without PyTorch:
+
+<CodeRunner title="masking.py" code={String.raw`
+"""Loss masking: label -100 at instruction positions, so only the answer is trained."""
+instruction = "Pembeli bertanya harga bakso. Penjual menjawab "   # "The buyer asks the price of bakso. The seller answers "
+answer = "dua belas ribu."                                     # "twelve thousand."
+text = instruction + answer
+
+vocab = sorted(set(text))
+ids = [vocab.index(c) for c in text]
+x, y = ids[:-1], ids[1:]                          # target = input shifted by one position
+
+label = list(y)
+for i in range(len(instruction) - 1):
+    label[i] = -100                               # cross_entropy ignores -100
+
+print("total target tokens :", len(label))
+print("tokens trained on   :", sum(l != -100 for l in label), "(answer only)")
+print("targets trained on  :", "".join(vocab[l] for l in label if l != -100))
+`} />
+
+Of 61 positions, only the 15 answer characters contribute to the loss. All of the model's "learning effort" goes to the part that matters.
+
+<MaskingLab />
+
+### Data quality is everything
+
+- **A few thousand high-quality examples** are often more effective than hundreds of thousands of sloppy ones.
+- **Consistency:** if some examples answer at length and others briefly for no reason, the model gets confused.
+- **Variety:** include many kinds of questions, including ones that should be refused.
+- **Clean up:** remove duplicates, wrong answers, and personal data.
+- **Keep test data separate:** make sure test examples do not appear in the training data (Module 3).
+
+### Alignment with human preferences
+
+After SFT, the model can be aligned further to be more helpful, honest, and safe:
+
+- **RLHF:** people compare several answers, and a *reward model* is trained to imitate their judgments. The model is then optimized with reinforcement learning to earn a high reward.
+- **DPO (Direct Preference Optimization):** learns directly from pairs of a "preferred answer" and a "less preferred answer", with no separate reward model. It is simpler and more stable, so it is widely used.
+
+### Distillation: a big teacher, a small student
+
+A large model generates many high-quality example answers, and a small model is fine-tuned on that data. The result is a small, cheap, fast model for a specific task. Check the model provider's terms of use before using its outputs to train another model.
+
+<Latihan>
+
+1. Why is loss masking important for data with long instructions and short answers?
+2. You have 50,000 customer service conversations, but 30% of the answers are wrong or rude. What do you do before fine-tuning?
+3. How do SFT and DPO differ in the shape of their data?
+
+<Jawaban>
+
+1. Without masking, most of the loss comes from the instruction, so the model is busy learning to imitate questions and the signal for the answer gets weak. With masking, all of the gradient comes from the part we want to teach.
+2. Filter the data: remove or fix wrong and rude answers, remove duplicates and personal data, then pick a varied, high-quality subset. The model will imitate whatever is in the data, mistakes and rudeness included.
+3. SFT uses pairs of an instruction and **one** correct answer. DPO uses an instruction with **two** answers, a preferred one and a less preferred one, so the model learns to tell which is better.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.instruksi} />
+
+</Section>
+
+<Section id="quantization" kicker="Part 5" title="Quantization: a big model in a small memory" short="Quantization">
+
+<Intinya>Quantization stores weights as smaller numbers, for example 8-bit or 4-bit integers instead of 32-bit or 16-bit floats. The model shrinks 4–8 times, often with a quality drop you can barely notice, up to a point.</Intinya>
+
+### How it works: an integer plus a scale
+
+For each row of weights, find the largest absolute value, then map that range onto integers from −127 to 127 (8-bit) or −7 to 7 (4-bit):
+
+$$
+q = \text{round}\!\left(\frac{w}{s}\right), \qquad s = \frac{\max |w|}{2^{b-1} - 1}, \qquad \hat{w} = q \cdot s
+$$
+
+Example row [0.42, −1.27, 0.05, 0.88]:
+
+- **8-bit scale:** 1.27 / 127 = 0.01
+- **8-bit integers:** [42, −127, 5, 88], restored to [0.42, −1.27, 0.05, 0.88], exactly the same because every value happens to be a multiple of 0.01
+- **4-bit integers:** [2, −7, 0, 5], restored to [0.363, −1.27, 0.0, 0.907]. The rounding starts to show, and 0.05 is lost as 0
+
+<Analogi title="The number of colors in a photo">Saving a photo with fewer colors. With 256 color levels, the eye barely sees a difference. With 16 levels it is still recognizable. With 4 levels, the picture is ruined.</Analogi>
+
+<CodeRunner title="quantize.py" code={String.raw`
+"""Per-row quantization with NumPy: small integers plus one scale per row."""
+import numpy as np
+
+
+def quantize(W, bits, per_row=True):
+    max_int = 2 ** (bits - 1) - 1                                  # int8: 127, int4: 7
+    biggest = np.abs(W).max(axis=1, keepdims=True) if per_row else np.abs(W).max()
+    scale = biggest / max_int
+    q = np.clip(np.round(W / scale), -max_int, max_int)
+    return q.astype(np.int8), scale
+
+
+W = np.array([[0.42, -1.27, 0.05, 0.88]])
+for bits in (8, 4):
+    q, s = quantize(W, bits)
+    print(f"int{bits}: {q[0].tolist()} -> {np.round(q * s, 3)[0].tolist()}")
+
+rng = np.random.default_rng(0)
+M = rng.normal(0, 0.05, (96, 96))
+M[0] *= 20                                                         # one row holds extreme values
+print("\nbits | per-row error | single-scale error")
+for bits in (8, 4, 3, 2):
+    e = [np.abs(M - np.multiply(*quantize(M, bits, pr))).mean() for pr in (True, False)]
+    print(f"{bits:4d} | {e[0]:13.5f} | {e[1]:18.5f}")
+`} />
+
+```text
+int8: [42, -127, 5, 88] -> [0.42, -1.27, 0.05, 0.88]
+int4: [2, -7, 0, 5] -> [0.363, -1.27, 0.0, 0.907]
+
+bits | per-row error | single-scale error
+   8 |       0.00030 |            0.00462
+   4 |       0.00548 |            0.04042
+   3 |       0.01307 |            0.04176
+   2 |       0.03720 |            0.04585
+```
+
+The first row of the matrix is deliberately given extreme values. With one scale for the whole matrix, the error is much larger, because the small weights in all the other rows are rounded with a scale that is far too coarse.
+
+### Experiment on the mini-GPT
+
+All two-dimensional weights are quantized per row, then the loss is measured on the original validation data:
+
+| Precision | Weight size | Validation loss |
+| --- | --- | --- |
+| 32-bit (original) | 1.379 MB | 0.269 |
+| 8-bit | 0.356 MB | 0.269 |
+| 4-bit | 0.183 MB | 0.276 |
+| 2-bit | 0.097 MB | **4.095** |
+
+- **8-bit:** about a quarter of the size, with no change in quality at all.
+- **4-bit:** about a seventh of the size, with the loss rising only slightly (0.269 → 0.276).
+- **2-bit:** the model breaks completely, with a loss worse than random guessing.
+
+<QuantLab />
+
+### What it means for real LLMs
+
+For a 7-billion-parameter model, the weights alone need:
+
+| Precision | Weight size |
+| --- | --- |
+| 16-bit (fp16 or bf16) | about 14 GB |
+| 8-bit | about 7 GB |
+| 4-bit | about 3.5 GB |
+
+In 4-bit, a model that used to need a server GPU can run on a laptop or a consumer GPU. That does not include memory for the KV cache and activations during inference.
+
+### Kinds of quantization
+
+- **Post-training quantization (PTQ):** quantize after training is done, as in the experiment above. More advanced methods use a little calibration data to choose scales that minimize the error.
+- **Quantization-aware training (QAT):** the rounding is simulated during training, so the model learns to tolerate it. More expensive, but better at very low bit widths.
+
+<Latihan>
+
+1. Why is the scale computed per row rather than once for the whole matrix?
+2. You want to run a 13-billion-parameter model on a 12 GB GPU. Which precision makes the most sense, and why?
+3. Why does 2-bit break the model while 4-bit does not?
+
+<Jawaban>
+
+1. The range of values can differ a lot between rows. If one row has extreme values, a single global scale rounds all the small values in other rows to 0. A scale per row (or per small group) keeps every row precise.
+2. **4-bit**: about 13 × 0.5 = 6.5 GB for the weights, leaving room for the KV cache and activations. 8-bit needs about 13 GB for the weights alone, so it does not fit.
+3. 2-bit has only a few value levels (in this experiment −1, 0, and 1 times the scale), so most small weights become 0 and their information is lost. 4-bit has 15 levels, enough to keep the important patterns in the weights.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.quant} />
+
+</Section>
+
+<Section id="memori" kicker="Part 6" title="Working out the memory and cost of fine-tuning" short="GPU memory">
+
+<Intinya>Memory during training is far larger than the model itself, because besides the weights, the GPU must also hold gradients, optimizer state, and activations. That is why full fine-tuning of a large model is so expensive, and why LoRA and QLoRA are so popular.</Intinya>
+
+### Anatomy of full fine-tuning memory with Adam
+
+A rough per-parameter estimate with the common *mixed precision* setup:
+
+| Component | Bytes per parameter |
+| --- | --- |
+| Weights (16-bit) | 2 |
+| Gradients (16-bit) | 2 |
+| A 32-bit copy of the weights for precise updates | 4 |
+| Adam state: m and v (32-bit, Module 4) | 8 |
+| **Total** | **about 16** |
+
+For a 7-billion-parameter model: 7 × 16 = **about 112 GB**, not counting activations, which depend on batch size and context length. That is more than the memory of even a top-end single GPU.
+
+### LoRA and QLoRA cut it dramatically
+
+| Method | Base weights | What is trained (gradients + Adam) | Rough total (7B model) |
+| --- | --- | --- | --- |
+| Full fine-tuning | 16-bit, 14 GB | All parameters | about 112 GB + activations |
+| LoRA | 16-bit frozen, 14 GB | Only the adapter (often < 1%) | about 15–16 GB + activations |
+| QLoRA | 4-bit frozen, about 3.5 GB | Only the adapter | about 5–6 GB + activations |
+
+The numbers in the table are rough estimates for understanding the scale. Real needs depend on the implementation, batch size, and context length.
+
+<GpuMemoryLab />
+
+### More tricks for saving memory
+
+- **Gradient checkpointing:** not all activations are stored; some are recomputed during the backward pass. It trades compute time for memory.
+- **Gradient accumulation:** the gradients of several small batches are summed before one update, which acts like a large batch without the large memory.
+- **Only as much context as you need:** activation memory grows with sequence length.
+
+<Latihan>
+
+1. Roughly how much memory (GB) does full fine-tuning of a 1-billion-parameter model with Adam need, not counting activations? <Cek ans={16} tol={0.5} unit="GB" />
+2. Why does LoRA save far more memory than just "fewer parameters are trained"?
+
+<Jawaban>
+
+1. 1 × 16 = **about 16 GB**, plus activations.
+2. In full fine-tuning, every parameter needs a gradient, a 32-bit copy, and two Adam states, about 14 extra bytes beyond the weight itself. With LoRA, all of that is needed only for the adapter parameters, which are very few. The base weights are stored once, with no gradients or optimizer state.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.memori} />
+
+</Section>
+
+<Section id="evaluasi" kicker="Part 7" title="Evaluating fine-tuning, and good practice" short="Evaluation">
+
+<Intinya>Successful fine-tuning must improve the target task **without** breaking other abilities you still need. Evaluation always covers two sides: a metric for the new task and a regression test of general abilities, exactly like "price accuracy" and "old loss" in this module's experiment.</Intinya>
+
+### What you must measure
+
+| Aspect | Example measurement |
+| --- | --- |
+| Target task | Accuracy, F1, or human ratings on test data never seen in training |
+| General ability | A golden set of general tasks the model must still handle (Module 6) |
+| Format and behavior | The share of outputs that are valid against the schema; appropriate refusals |
+| Safety | Whether the model now produces harmful content more easily or leaks training data |
+| Efficiency | Latency and cost per request compared with the previous solution |
+
+Always compare against an **honest baseline**: the base model with a good prompt, and a RAG system. If fine-tuning does not clearly beat both, its cost and complexity are not worth it.
+
+### A practical recipe
+
+1. **Start with the data.** Collect quality examples, clean them, and set aside test data from the start.
+2. **Start with LoRA** at a small rank (8–16) and a learning rate typical for LoRA. Increase only if the results fall short.
+3. **Few epochs.** For small datasets, 1–3 epochs are often enough. Watch the validation loss to catch overfitting (Module 3).
+4. **Mix in general data** if old abilities must be preserved.
+5. **Evaluate both sides** every time training finishes.
+6. **Version** the data, adapters, and configuration, so every result can be reproduced (Modules 2 and 9).
+
+### Common mistakes
+
+- Using fine-tuning for facts that change often
+- Test data leaking into the training data, so the score looks perfect
+- Evaluating only the new task, then being surprised that other abilities broke
+- A chat template at training time that differs from the one at inference
+
+<Latihan>
+
+1. A fine-tuned model scores 98% accuracy on the test data, but users complain that its answers to general questions are strange. What did the evaluation miss?
+2. Why should the base model with a good prompt always be a baseline?
+
+<Jawaban>
+
+1. A regression test of general abilities. The model may be suffering from catastrophic forgetting that went unmeasured because the evaluation only looked at the target task. Add a golden set of general tasks, and consider mixing general data in during training.
+2. Because prompting is far cheaper and quicker to change. If the base model with a good prompt already comes close to the fine-tuned result, the investment in data, training, and maintaining a custom model is not worth it.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.eval} />
+
+</Section>
+
+<Section id="proyek" kicker="Mini-project" title="Teaching new knowledge to the mini-GPT" short="Mini-project">
+
+<Intinya>You will use the mini-GPT from Module 5 as the pretrained model, then teach it the prices of 8 dishes at a food stall in three ways: training from scratch, full fine-tuning, and your own LoRA. Each way is measured on the new knowledge, the old ability, the number of trained parameters, and the time taken.</Intinya>
+
+### Plan
+
+1. `make_domain.py`: build the stall data, 300 training sentences and 100 validation sentences
+2. `lora.py`: `LoRALinear` and a function that attaches it to every Transformer block
+3. `finetune.py`: train all three variants with the same number of steps, then evaluate them
+
+You need `mini_gpt.py`, `korpus.txt`, and `mini_gpt.pt` from the Module 5 mini-project, plus PyTorch.
+
+### Code: `make_domain.py`
+
+```python
+"""New domain data: food prices at a small stall (warung), knowledge the pretrained model does not have."""
+import random
+
+# The model's corpus is Indonesian, so the data is too. "lima belas" = fifteen, "ribu" = thousand (rupiah).
+PRICES = {
+    "nasi goreng": "lima belas", "sate ayam": "dua puluh lima", "bakso": "dua belas", "soto ayam": "delapan belas",
+    "roti bakar": "sepuluh", "pisang goreng": "lima", "teh manis": "empat", "kopi hitam": "enam",
+}
+NAMES = ["Ani", "Budi", "Citra", "Dimas", "Ibu", "Kakak"]
+
+
+def sentence(rng: random.Random) -> str:
+    item = rng.choice(list(PRICES))
+    price = PRICES[item]
+    pattern = rng.random()
+    if pattern < 0.4:
+        return f"Pembeli bertanya harga {item}. Penjual menjawab {price} ribu."   # The buyer asks the price ... The seller answers ...
+    if pattern < 0.7:
+        return f"{rng.choice(NAMES)} membeli {item} seharga {price} ribu."        # ... buys ... for ...
+    return f"Di warung itu harga {item} {price} ribu."                           # At that stall, ... costs ...
+
+
+if __name__ == "__main__":
+    rng = random.Random(7)
+    with open("domain_train.txt", "w") as f:
+        f.write("\n".join(sentence(rng) for _ in range(300)) + "\n")
+    with open("domain_val.txt", "w") as f:
+        f.write("\n".join(sentence(rng) for _ in range(100)) + "\n")
+    text = open("domain_train.txt").read()
+    old_vocab = set(open("korpus.txt").read())
+    print(len(text), "training characters | new characters outside the vocab:", set(text) - old_vocab)
+    print(text[:200])
+```
+
+### Code: `lora.py`
+
+```python
+"""LoRA from scratch: the original weights are frozen, only two small matrices A and B are trained."""
+import math
+
+import torch
+from torch import nn
+
+
+class LoRALinear(nn.Module):
+    def __init__(self, base: nn.Linear, r: int = 4, alpha: float = 8.0) -> None:
+        super().__init__()
+        self.base = base
+        for p in self.base.parameters():
+            p.requires_grad = False                                   # pretrained weights are frozen
+        self.A = nn.Parameter(torch.randn(r, base.in_features) / math.sqrt(base.in_features))
+        self.B = nn.Parameter(torch.zeros(base.out_features, r))     # zero: the model starts unchanged
+        self.scale = alpha / r
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.base(x) + (x @ self.A.T @ self.B.T) * self.scale   # W x + (B A) x * scale
+
+    @torch.no_grad()
+    def merge(self) -> nn.Linear:
+        """Fold the update into the original weights: no extra cost at inference."""
+        merged = nn.Linear(self.base.in_features, self.base.out_features)
+        merged.weight.copy_(self.base.weight + self.B @ self.A * self.scale)
+        merged.bias.copy_(self.base.bias)
+        return merged
+
+
+def add_lora(model: nn.Module, r: int = 4, alpha: float = 8.0) -> nn.Module:
+    """Freeze the whole model, then replace the linear layers in every Transformer block with LoRALinear."""
+    for p in model.parameters():
+        p.requires_grad = False
+    for block in model.blocks:
+        block.attn.qkv = LoRALinear(block.attn.qkv, r, alpha)
+        block.attn.proj = LoRALinear(block.attn.proj, r, alpha)
+        block.ffn[0] = LoRALinear(block.ffn[0], r, alpha)
+        block.ffn[2] = LoRALinear(block.ffn[2], r, alpha)
+    return model
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+    layer = nn.Linear(96, 288)
+    lora = LoRALinear(layer, r=4)
+    x = torch.randn(5, 96)
+    print("same as the original at start:", torch.allclose(lora(x), layer(x)))
+    with torch.no_grad():
+        lora.B.normal_()                                              # pretend it has been trained
+    print("identical after merging      :", torch.allclose(lora(x), lora.merge()(x), atol=1e-5))
+    full = layer.weight.numel()
+    small = lora.A.numel() + lora.B.numel()
+    print(f"trained parameters: {small:,} of {full:,} ({small / full:.1%})")
+```
+
+Output of `python lora.py`:
+
+```text
+same as the original at start: True
+identical after merging      : True
+trained parameters: 1,536 of 27,648 (5.6%)
+```
+
+### Code: `finetune.py`
+
+```python
+"""Compare training from scratch, full fine-tuning, and LoRA for teaching new knowledge (stall prices)."""
+import time
+
+import torch
+
+import mini_gpt as mg
+from lora import add_lora
+from make_domain import PRICES
+
+train_B = torch.tensor(mg.encode(open("domain_train.txt").read()))
+val_B = torch.tensor(mg.encode(open("domain_val.txt").read()))
+val_A = mg.val_data                                    # the original data (corpus of everyday sentences)
+
+
+def batch_from(data: torch.Tensor, gen: torch.Generator, n: int = 32):
+    ix = torch.randint(len(data) - mg.BLOCK - 1, (n,), generator=gen)
+    x = torch.stack([data[i:i + mg.BLOCK] for i in ix])
+    y = torch.stack([data[i + 1:i + mg.BLOCK + 1] for i in ix])
+    return x, y
+
+
+@torch.no_grad()
+def loss_on(model, data: torch.Tensor) -> float:
+    model.eval()
+    gen = torch.Generator().manual_seed(123)          # the same evaluation batches for every model
+    result = torch.stack([model(*batch_from(data, gen))[1] for _ in range(40)]).mean().item()
+    model.train()
+    return result
+
+
+@torch.no_grad()
+def fact_accuracy(model) -> float:
+    model.eval()
+    correct = 0
+    for item, price in PRICES.items():
+        prompt = f"\nPembeli bertanya harga {item}. Penjual menjawab "
+        idx = torch.tensor([mg.encode(prompt)])
+        for _ in range(20):                            # greedy decoding
+            logits, _ = model(idx[:, -mg.BLOCK:])
+            idx = torch.cat([idx, logits[:, -1].argmax(-1, keepdim=True)], dim=1)
+        answer = mg.decode(idx[0, len(prompt):].tolist())
+        correct += answer.startswith(f"{price} ribu")
+    model.train()
+    return correct / len(PRICES)
+
+
+def train(model, lr: float, steps: int = 300, seed: int = 0) -> float:
+    gen = torch.Generator().manual_seed(seed)
+    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr, weight_decay=0.0)
+    t0 = time.perf_counter()
+    for _ in range(steps):
+        _, loss = model(*batch_from(train_B, gen))
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    return time.perf_counter() - t0
+
+
+def pretrained():
+    m = mg.MiniGPT()
+    m.load_state_dict(torch.load("mini_gpt.pt"))
+    return m
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+    total = sum(p.numel() for p in pretrained().parameters())
+    print(f"Pretrained model: {total:,} parameters\n")
+
+    base = pretrained()
+    print(f"{'Method':26s} {'trained':>9s} {'new loss':>9s} {'price acc':>10s} {'old loss':>9s} {'time':>5s}")
+    print(f"{'No fine-tuning':26s} {0:9,d} {loss_on(base, val_B):9.3f} {fact_accuracy(base):10.0%} {loss_on(base, val_A):9.3f} {'-':>5s}")
+
+    models = {}
+    for name, make, lr in [("From scratch (random)", lambda: mg.MiniGPT(), 3e-3),
+                           ("Full fine-tuning", pretrained, 1e-3),
+                           ("LoRA r=4", lambda: add_lora(pretrained(), r=4), 5e-3)]:
+        torch.manual_seed(0)
+        m = make()
+        trained = sum(p.numel() for p in m.parameters() if p.requires_grad)
+        dt = train(m, lr)
+        models[name] = m
+        print(f"{name:26s} {trained:9,d} {loss_on(m, val_B):9.3f} {fact_accuracy(m):10.0%} {loss_on(m, val_A):9.3f} {dt:4.0f}s")
+
+    torch.save(models["Full fine-tuning"].state_dict(), "full_ft.pt")
+```
+
+### Output of `finetune.py`
+
+```text
+Pretrained model: 348,611 parameters
+
+Method                       trained  new loss  price acc  old loss  time
+No fine-tuning                     0     4.771         0%     0.269     -
+From scratch (random)        348,611     0.131       100%     5.556   13s
+Full fine-tuning             348,611     0.118       100%     1.738   14s
+LoRA r=4                      18,432     0.135       100%     2.449   14s
+```
+
+The training times were measured on the module's test machine CPU and may differ on your computer.
+
+### How to read the results
+
+- **Pretraining is a big advantage.** Full fine-tuning gets the best new loss (0.118) and can still form language, while the model trained from scratch loses all its language ability (old loss 5.556).
+- **LoRA reaches the same accuracy with 5.3% of the parameters.** On a model this small the time is about the same, but on real LLMs the difference in memory and storage is huge (Part 6).
+- **Every method forgets something.** The old loss rises from 0.269 to 1.738–2.449. The follow-up experiment in Part 2 shows that mixing in 25% old data restores it almost completely (0.300) without sacrificing full fine-tuning's accuracy.
+- **LoRA barely shortens training time here**, because the forward and backward passes still go through the whole model. LoRA's main savings are in memory and storage size, not always in speed.
+
+<Latihan title="Challenges (pick at least two)">
+
+1. Add a replay option to `train()` and find the smallest share of old data that keeps the old loss below 0.5.
+2. Train LoRA for longer (for example 1,000 steps) with 25% replay, then check whether its accuracy can reach 100%.
+3. Attach LoRA only to the attention layers, or only to the FFN, then compare the results.
+4. Combine quantization with LoRA: quantize the base model to 4-bit, then train an adapter on top (a mini QLoRA).
+5. Change the price of one dish in the data, retrain only the adapter, and see whether the model "updates" its knowledge. Compare this with a RAG solution.
+
+Keep it on GitHub. An experiment that compares full fine-tuning, LoRA, and the effect of replay with real numbers shows much deeper understanding than just running a fine-tuning script.
+
+</Latihan>
+
+</Section>
+
+<Section id="ringkasan" kicker="Wrap-up" title="Summary, common mistakes, and a self-check" short="Summary">
+
+<Intinya>Choose an adaptation technique based on the problem: prompting for the request, RAG for knowledge, fine-tuning for behavior. Fine-tuning builds on pretraining knowledge but risks forgetting old abilities. LoRA makes it cheap by training only a low-rank change, and quantization fits a large model into a small memory.</Intinya>
+
+### One table to remember
+
+| Concept | In one sentence | Comes up again in |
+| --- | --- | --- |
+| Prompting, RAG, fine-tuning | Request, knowledge, behavior | The design of every AI system |
+| Transfer learning | Build on existing knowledge | Almost every modern ML project |
+| Catastrophic forgetting | Learning the new can break the old | Regression evaluation (Module 9) |
+| Replay | Mix in old data to avoid forgetting | Continual learning |
+| LoRA | W + (α/r)·BA, with W frozen | Fine-tuning LLMs |
+| Rank r | The adapter's capacity; start small | Hyperparameter tuning |
+| Loss masking | Learn only from the answer | Instruction tuning |
+| SFT, RLHF, DPO | Follow instructions, then follow preferences | How assistant LLMs are made |
+| Quantization | Small integers plus a scale; 4-bit is still safe | Deployment (Module 9) |
+| 16 bytes per parameter | Full fine-tuning memory with Adam | Infrastructure planning |
+
+### Common mistakes
+
+- **Fine-tuning for facts that keep changing.** Use RAG.
+- **Evaluating only the new task.** Always test the old abilities.
+- **Too high a learning rate or too many epochs** on small data. Overfitting and forgetting at once.
+- **Sloppy data.** The model imitates every mistake in it.
+- **A mismatched chat template** between training and inference.
+- **Aggressive quantization without evaluation.** 4-bit is often safe; 2-bit almost always breaks the model.
+
+### Self-check (interview-style questions)
+
+<Latihan title="Questions">
+
+1. When do you choose fine-tuning over RAG?
+2. Explain how LoRA works and why it is efficient.
+3. What is catastrophic forgetting, and how do you prevent it?
+4. Why does full fine-tuning of a 7B model need more than 100 GB of memory?
+5. What is QLoRA?
+
+<Jawaban>
+
+1. Fine-tuning is for changing behavior: writing style, a consistent format, a narrow and very frequent task, or a specialized language domain, especially when a prompt alone is not consistent enough or is too expensive. RAG is for knowledge, especially knowledge that changes often or needs a checkable source. The two are often combined.
+2. The original weights are frozen. For each adapted layer, two small matrices are added, A (r × d_in) and B (d_out × r), so that W' = W + (α/r)·BA. B starts at zero, so the model starts identical. It is efficient because the change needed for adaptation tends to be low-rank, so the trained parameters are often under 1%. Gradients and optimizer state exist only for those parameters, and the adapter can be merged into W for inference.
+3. The model loses old abilities because its weights shift toward the new task. Prevention: mix old or general data into the fine-tuning data (replay), use a reasonable learning rate and number of epochs, use parameter-efficient methods such as LoRA, and run regression evaluations of general abilities.
+4. With Adam and mixed precision, each parameter needs about 16 bytes: 16-bit weights, 16-bit gradients, a 32-bit copy of the weights, and two 32-bit Adam states. 7 billion × 16 bytes ≈ 112 GB, not counting activations.
+5. The base model is quantized to 4-bit and frozen, then a LoRA adapter is trained on top in higher precision. The base weights take about 4 times less memory than in 16-bit, so a large model can be fine-tuned on a single GPU.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.akhir} />
+
+### Before moving on to Module 9
+
+<Checklist items={[
+  'I can choose between prompting, RAG, and fine-tuning for clear reasons',
+  'I can explain transfer learning and catastrophic forgetting',
+  'I can prevent forgetting with replay and the right learning rate',
+  'I can write LoRALinear from scratch and merge it into the original weights',
+  'I can explain loss masking, SFT, RLHF, and DPO',
+  'I can work out model sizes at different precisions and the memory fine-tuning needs',
+  'My fine-tuning mini-project runs and I have evaluated it from both sides',
+]} />
+
+**Next up, Module 9 — MLOps & Deployment:** serving models through an API with FastAPI, Docker, experiment tracking, a model registry, drift monitoring, and CI/CD.
+
+</Section>

@@ -1,0 +1,1131 @@
+import { Section, Intinya, Analogi, Target, Latihan, Jawaban, Quiz, Checklist } from '../../components/mdx/Blocks'
+import { CodeRunner } from '../../components/mdx/Code'
+import { LifecycleLab, TrackingLab, ApiLab, BatchLab, RolloutLab, DriftLab, RetrainLab, GateLab } from '../../components/labs/modul9'
+import { QUIZ } from './quiz'
+
+<Section id="pengantar" kicker="Pengantar" title="Dari notebook ke layanan yang diawasi" short="Pengantar">
+
+Model yang bagus di notebook baru separuh pekerjaan. Model itu harus bisa dipanggil aplikasi lain, berjalan stabil di server, diperbarui tanpa merusak layanan, dan diawasi supaya ketahuan kalau kualitasnya menurun. Kumpulan praktik untuk semua itu disebut **MLOps**.
+
+Modul ini membangun satu layanan deteksi fraud dari ujung ke ujung: training dengan experiment tracking, penyimpanan model beserta metadata, API dengan FastAPI, test otomatis, deteksi drift, gerbang kualitas, Dockerfile, dan pipeline CI.
+
+| Pertanyaan | Dibahas di |
+| --- | --- |
+| Apa saja tahap hidup sebuah model di produksi? | Bagian 1 |
+| Bagaimana mencatat eksperimen supaya bisa diulang? | Bagian 2 |
+| Bagaimana menyimpan dan memberi versi pada model? | Bagian 3 |
+| Bagaimana model dipanggil lewat API? | Bagian 4 |
+| Bagaimana model dikemas dan dirilis dengan aman? | Bagian 5 |
+| Bagaimana tahu model mulai menurun? | Bagian 6 |
+| Bagaimana mengotomatiskan test, training, dan rilis? | Bagian 7 |
+
+### Tentang eksperimen di modul ini
+
+Semua kode Python dijalankan sungguhan: training dan tracking dengan MLflow, API FastAPI beserta 6 test, benchmark latency, monitoring drift, dan gerbang kualitas. Datanya transaksi sintetis yang pola fraud-nya dibuat bisa dijelaskan. Dockerfile dan konfigurasi CI ditulis lengkap, tapi **tidak di-build dan tidak dijalankan**, karena lingkungan pembuatan modul ini tidak menjalankan Docker daemon maupun GitHub Actions.
+
+Beberapa lab memakai hasil sungguhan di browser: 300 pohon XGBoost dari `model.json` mini-project dievaluasi langsung di browser (hasilnya sama dengan Python), PSI dihitung ulang dari sampel referensi di `metadata.json`, dan kurva biaya retrain berasal dari skor kedua model pada data uji yang sama.
+
+<Target>**Target modul ini:** kamu bisa mengubah model dari notebook menjadi layanan API yang dites, dikemas, diberi versi, dan diawasi, lengkap dengan pipeline yang menolak model berkualitas buruk.</Target>
+
+</Section>
+
+<Section id="siklus" kicker="Bagian 1" title="Siklus hidup model di produksi" short="Siklus hidup">
+
+<Intinya>Model di produksi bukan proyek sekali jadi, melainkan siklus: data → training → evaluasi → registry → deploy → monitoring, lalu kembali ke data saat dunia berubah. Sebagian besar kegagalan ML di produksi terjadi diam-diam: tidak ada error, hanya prediksi yang pelan-pelan memburuk.</Intinya>
+
+<LifecycleLab />
+
+<Analogi title="Analogi restoran, bukan resep">Membuat resep yang enak sekali di dapur rumah itu seperti melatih model di notebook. Menjalankan restoran berarti memastikan rasa yang sama setiap hari untuk ratusan pelanggan, mencatat resep dan bahan setiap menu, memeriksa kualitas bahan yang datang, dan menyesuaikan menu saat selera pelanggan berubah.</Analogi>
+
+### Masalah yang tidak terlihat di notebook
+
+| Masalah | Contoh | Pencegahan |
+| --- | --- | --- |
+| Hasil tidak bisa diulang | "Model minggu lalu AUC-nya 0,85, sekarang 0,82, kenapa?" | Experiment tracking, versi data dan kode (Bagian 2) |
+| Training-serving skew | Fitur dihitung berbeda di training dan di API | Satu kode fitur untuk keduanya, plus test (Bagian 4 dan 7) |
+| Input tidak terduga | Jam = 27, nominal negatif, field hilang | Validasi skema di pintu masuk API (Bagian 4) |
+| Rilis yang merusak | Model baru lebih buruk, langsung dipakai semua pengguna | Gerbang kualitas, canary, rollback (Bagian 5 dan 7) |
+| Model menua diam-diam | Pola fraud berubah, recall turun pelan-pelan | Monitoring drift dan performa (Bagian 6) |
+
+<Latihan>
+
+1. Model churn-mu mendapat AUC 0,90 di notebook, tapi di produksi hasilnya jauh lebih buruk sejak hari pertama. Sebutkan dua kemungkinan penyebab.
+2. Kenapa kegagalan model ML sering disebut "diam-diam"?
+
+<Jawaban>
+
+1. Contohnya: training-serving skew (fitur di produksi dihitung dengan cara atau sumber data yang berbeda), data leakage saat training sehingga AUC 0,90 terlalu optimistis (Modul 3), atau perbedaan distribusi antara data latih dan data produksi.
+2. Karena model tetap mengembalikan angka yang terlihat wajar. Tidak ada exception atau server yang mati. Penurunan kualitas baru terlihat kalau kita secara aktif mengukur distribusi input, distribusi output, dan performa terhadap label yang datang belakangan.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.siklus} />
+
+</Section>
+
+<Section id="tracking" kicker="Bagian 2" title="Experiment tracking dan reproducibility" short="Experiment tracking">
+
+<Intinya>Setiap eksperimen harus tercatat: parameter, metrik, versi data, versi kode, dan artefaknya. Tanpa catatan, kamu tidak bisa menjawab "model ini dibuat dengan apa?", dan tidak bisa mengulang hasil terbaik.</Intinya>
+
+<Analogi title="Analogi buku catatan laboratorium">Ilmuwan mencatat setiap percobaan: bahan, takaran, suhu, dan hasilnya, termasuk yang gagal. Tanpa itu, penemuan yang berhasil tidak bisa diulang. Experiment tracking adalah buku catatan laboratorium untuk ML.</Analogi>
+
+### Mencatat dengan MLflow
+
+```python
+mlflow.set_experiment("fraud-detection")
+for params in kandidat:
+    with mlflow.start_run(run_name=f"xgb_d{params['max_depth']}"):
+        model = XGBClassifier(**params, random_state=0, eval_metric="aucpr").fit(X_tr, y_tr)
+        p = model.predict_proba(X_va)[:, 1]
+        metrik = {"pr_auc": average_precision_score(y_va, p), "roc_auc": roc_auc_score(y_va, p)}
+        mlflow.log_params({**params, "data_hash": hash_data})
+        mlflow.log_metrics(metrik)
+```
+
+Setelah tiga eksperimen, semua run bisa dicari dan dibandingkan:
+
+```python
+df = mlflow.search_runs(experiment_names=["fraud-detection"], order_by=["metrics.pr_auc DESC"])
+kolom = {"tags.mlflow.runName": "run", "params.max_depth": "depth", "params.learning_rate": "lr",
+         "metrics.pr_auc": "pr_auc", "metrics.roc_auc": "roc_auc", "metrics.threshold": "threshold"}
+print(df[list(kolom)].rename(columns=kolom).round(3).to_string(index=False))
+```
+
+```text
+   run depth   lr  pr_auc  roc_auc  threshold
+xgb_d3     3  0.1   0.134    0.849       0.04
+xgb_d5     5 0.05   0.115    0.844       0.02
+xgb_d8     8  0.1   0.088    0.801       0.01
+```
+
+Model paling dangkal justru terbaik, dan model terdalam paling buruk karena overfit (Modul 3). Catatan seperti ini mencegah keputusan berdasarkan ingatan atau firasat.
+
+Catatan teknis: versi MLflow terbaru menyarankan backend database seperti SQLite untuk menyimpan catatan. Mini-project memakai penyimpanan berbasis file supaya mudah dicoba.
+
+<TrackingLab />
+
+### Apa yang wajib dicatat
+
+| Kategori | Contoh |
+| --- | --- |
+| Parameter | max_depth, learning_rate, n_estimators |
+| Metrik | PR-AUC, ROC-AUC, threshold, biaya |
+| Versi data | Hash data latih (`305d35859009` di mini-project), atau versi dari DVC |
+| Versi kode | Commit Git |
+| Lingkungan | Versi library (`pip freeze`) |
+| Artefak | File model, grafik evaluasi, daftar fitur |
+
+### Versi data
+
+Kode diberi versi dengan Git, tapi data terlalu besar untuk Git (Modul 2). Pilihan umumnya:
+
+- **Hash data:** sidik jari dari isi data. Kalau satu baris saja berubah, hash-nya berubah. Cara paling sederhana untuk tahu apakah dua model dilatih dengan data yang sama.
+- **DVC** dan alat sejenis menyimpan data di cloud storage, sementara Git hanya menyimpan "penunjuk" ke versi datanya.
+- **Snapshot tabel** dengan tanggal di data warehouse.
+
+<Latihan>
+
+1. Rekan kerjamu bilang "model kemarin lebih bagus", tapi tidak ingat parameternya. Informasi apa yang seharusnya tersedia untuk mengulangnya?
+2. Kenapa hash data berguna walaupun data itu sendiri tidak disimpan di Git?
+
+<Jawaban>
+
+1. Parameter model, versi atau hash data, commit kode, versi library, seed, dan metriknya. Dengan experiment tracking, semua itu tercatat otomatis untuk setiap run.
+2. Hash membuktikan apakah dua model dilatih dengan data yang **persis sama**. Kalau metrik berubah tapi hash datanya sama, penyebabnya ada di kode atau parameter. Kalau hash berbeda, datanya yang berubah.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.tracking} />
+
+</Section>
+
+<Section id="registry" kicker="Bagian 3" title="Packaging dan model registry" short="Registry">
+
+<Intinya>Model yang siap dirilis bukan sekadar file bobot. Ia adalah paket berisi file model, daftar fitur, threshold, metrik, versi data, dan versi model itu sendiri. Model registry menyimpan paket-paket ini dan mencatat mana yang sedang dipakai di produksi.</Intinya>
+
+### Isi paket model di mini-project
+
+```python
+model.save_model(MODEL_DIR / "model.json")
+metadata = {
+    "versi": versi, "fitur": FITUR, "params": params, "data_hash": hash_data,
+    "metrik_validasi": {k: round(float(v), 4) for k, v in metrik.items()},
+    "threshold": metrik["threshold"],
+    "referensi_fitur": {f: X_tr[f].tolist()[:5000] for f in FITUR},   # sampel untuk monitoring drift
+}
+```
+
+Isi `metadata.json` (tanpa sampel referensi):
+
+```text
+{'versi': '20261206-053028', 'fitur': ['nominal', 'jam', 'jarak_km', 'umur_akun_hari', 'frek_24jam', 'device_baru', 'negara_beda'],
+ 'params': {'max_depth': 3, 'learning_rate': 0.1, 'n_estimators': 300}, 'data_hash': '305d35859009',
+ 'metrik_validasi': {'pr_auc': 0.1342, 'roc_auc': 0.8491, 'threshold': 0.04, 'biaya_val': 117040000.0}, 'threshold': 0.04}
+```
+
+Setiap item punya fungsi: **fitur** menjamin API mengirim kolom dengan urutan yang sama seperti saat training, **threshold** ikut berpindah bersama modelnya, dan **referensi fitur** dipakai untuk mendeteksi drift (Bagian 6).
+
+Threshold dipilih dengan biaya dari Modul 3: fraud yang lolos Rp1 juta, review manual Rp20 ribu. Di data validasi berisi 15.000 transaksi dengan 224 fraud, meloloskan semua transaksi akan merugikan Rp224 juta. Dengan model ini dan threshold 0,04, biayanya Rp117 juta.
+
+### Format penyimpanan model
+
+| Format | Untuk | Catatan |
+| --- | --- | --- |
+| Format bawaan library (misalnya XGBoost `.json`) | Model satu library | Aman dan portabel antar versi |
+| pickle atau joblib | Objek Python apa pun | **Jangan memuat file pickle dari sumber yang tidak dipercaya**, karena bisa menjalankan kode berbahaya |
+| ONNX | Lintas framework dan bahasa | Bagus untuk inferensi cepat di luar Python |
+| safetensors | Bobot neural network | Aman (tanpa eksekusi kode) dan cepat dimuat |
+
+Format JSON bawaan XGBoost juga bisa dibaca bahasa lain. Lab di Bagian 4 memakai `model.json` yang sama, diubah ke format ringkas, lalu dievaluasi dengan JavaScript.
+
+### Model registry
+
+Registry adalah "gudang resmi" model. Setiap versi disimpan bersama metadata dan statusnya, misalnya *staging* (sedang diuji), *production* (sedang dipakai), atau *archived* (pensiun). Kalau model baru bermasalah, rollback cukup dengan mengembalikan status *production* ke versi sebelumnya. MLflow, platform cloud, dan banyak alat lain menyediakan fitur ini.
+
+Lengkapi setiap model dengan **model card**: tujuan model, data latihnya, metrik per segmen, keterbatasan yang diketahui, dan siapa pemiliknya.
+
+<Latihan>
+
+1. Kenapa threshold disimpan bersama model, bukan ditulis langsung di kode API?
+2. Kenapa memuat file pickle dari internet berbahaya?
+
+<Jawaban>
+
+1. Threshold optimal bergantung pada model, karena distribusi skor setiap model berbeda (Modul 3). Kalau modelnya diganti tapi threshold di kode tetap, keputusan "review" atau "lolos" bisa kacau. Menyimpannya di metadata memastikan keduanya selalu berpindah bersama.
+2. Format pickle bisa berisi instruksi untuk menjalankan kode Python apa pun saat file dimuat. File dari sumber yang tidak dipercaya bisa mencuri data atau merusak sistem. Gunakan format yang hanya berisi data, seperti JSON bawaan library, ONNX, atau safetensors.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.registry} />
+
+</Section>
+
+<Section id="serving" kicker="Bagian 4" title="Serving dengan FastAPI" short="FastAPI">
+
+<Intinya>Model dipakai aplikasi lain lewat API. FastAPI memvalidasi setiap input dengan Pydantic sebelum menyentuh model, memuat model sekali saat aplikasi mulai, dan menyediakan endpoint untuk health check, prediksi tunggal, dan prediksi batch.</Intinya>
+
+### Tiga cara menyajikan prediksi
+
+| Pola | Cara kerja | Contoh |
+| --- | --- | --- |
+| Online (real-time) | API menjawab per permintaan dalam milidetik | Cek fraud saat pembayaran |
+| Batch | Prediksi untuk banyak data sekaligus, terjadwal | Skor churn semua pelanggan setiap malam |
+| Streaming | Memproses event yang terus mengalir | Deteksi anomali dari aliran log |
+
+### Inti API
+
+```python
+class Transaksi(BaseModel):
+    nominal: float = Field(gt=0, le=1_000_000_000, description="Nominal dalam rupiah")
+    jam: int = Field(ge=0, le=23)
+    jarak_km: float = Field(ge=0, le=20_000)
+    umur_akun_hari: int = Field(ge=0)
+    frek_24jam: int = Field(ge=0, le=1_000)
+    device_baru: bool
+    negara_beda: bool
+
+
+@app.post("/predict", response_model=Prediksi)
+def predict(transaksi: Transaksi) -> Prediksi:
+    return _prediksi([transaksi])[0]
+```
+
+Kode lengkapnya, termasuk pemuatan model dan middleware pencatat latency, ada di mini-project. Contoh respons:
+
+```text
+{'probabilitas_fraud': 0.0012, 'keputusan': 'lolos', 'versi_model': '20261206-053028'}
+{'probabilitas_fraud': 0.9918, 'keputusan': 'review', 'versi_model': '20261206-053028'}
+```
+
+Transaksi pertama biasa (Rp150 ribu, siang hari, akun lama). Transaksi kedua mencurigakan (Rp9,5 juta, jam 2 pagi, akun 3 hari, device baru, negara berbeda). Setiap respons menyertakan **versi model**, sehingga setiap keputusan bisa dilacak ke model yang membuatnya.
+
+<ApiLab />
+
+### Validasi melindungi model
+
+Request dengan `"jam": 27` ditolak sebelum model dipanggil:
+
+```text
+422 Input should be less than or equal to 23 ['body', 'jam']
+```
+
+Tanpa validasi, model tetap akan mengeluarkan angka untuk jam 27, yang kelihatannya wajar padahal tidak bermakna. Kesalahan seperti ini termasuk jenis kegagalan diam-diam. Validasinya bisa kamu coba tanpa FastAPI:
+
+<CodeRunner title="validasi.py" code={String.raw`
+"""Validasi input dengan Pydantic, persis seperti di app.py, tanpa FastAPI."""
+from pydantic import BaseModel, Field, ValidationError
+
+
+class Transaksi(BaseModel):
+    nominal: float = Field(gt=0, le=1_000_000_000)
+    jam: int = Field(ge=0, le=23)
+    jarak_km: float = Field(ge=0, le=20_000)
+    umur_akun_hari: int = Field(ge=0)
+    frek_24jam: int = Field(ge=0, le=1_000)
+    device_baru: bool
+    negara_beda: bool
+
+
+CONTOH = {"nominal": 150000, "jam": 14, "jarak_km": 3.2, "umur_akun_hari": 800,
+          "frek_24jam": 2, "device_baru": False, "negara_beda": False}
+
+for nama, data in [("valid", CONTOH), ("jam 27", {**CONTOH, "jam": 27}),
+                   ("nominal negatif", {**CONTOH, "nominal": -50000}),
+                   ("field hilang", {k: v for k, v in CONTOH.items() if k != "nominal"})]:
+    try:
+        Transaksi(**data)
+        print(f"{nama:16s} -> diterima")
+    except ValidationError as e:
+        err = e.errors()[0]
+        print(f"{nama:16s} -> ditolak: {err['loc'][0]}: {err['msg']}")
+`} />
+
+```text
+valid            -> diterima
+jam 27           -> ditolak: jam: Input should be less than or equal to 23
+nominal negatif  -> ditolak: nominal: Input should be greater than 0
+field hilang     -> ditolak: nominal: Field required
+```
+
+### Test API dengan TestClient
+
+```python
+client = TestClient(app)
+
+def test_input_tidak_valid_ditolak():
+    r = client.post("/predict", json={**CONTOH, "jam": 27})
+    assert r.status_code == 422
+
+def test_batch_sama_dengan_tunggal():
+    tunggal = [client.post("/predict", json=t).json() for t in (CONTOH, MENCURIGAKAN)]
+    batch = client.post("/predict/batch", json=[CONTOH, MENCURIGAKAN]).json()
+    assert tunggal == batch
+```
+
+```text
+6 passed in 1.02s
+```
+
+Test terakhir penting: endpoint tunggal dan batch harus memberi hasil identik. Kalau tidak, ada dua jalur kode yang berbeda, bibit dari training-serving skew.
+
+### Batching: biaya overhead dibagi bersama
+
+Diukur dengan TestClient di mesin pembuatan modul:
+
+```text
+tunggal 4.20 ms/transaksi | batch 100: 0.060 ms/transaksi | 70x
+```
+
+Setiap request punya biaya tetap: parsing HTTP, validasi, membuat DataFrame, dan memanggil model. Dengan batch berisi 100 transaksi, biaya itu dibagi 100, sehingga 70 kali lebih efisien per transaksi. Untuk prediksi malam hari atas jutaan pelanggan, pakai batch. Untuk keputusan saat pembayaran, pakai online, dan pantau latency-nya.
+
+<BatchLab />
+
+### Praktik penting
+
+- **Muat model sekali** saat aplikasi mulai, bukan di setiap request
+- **Endpoint `/health`** untuk load balancer dan orkestrator, supaya server yang bermasalah tidak menerima trafik
+- **Catat setiap prediksi** (input, output, versi model, waktu) untuk monitoring dan audit, dengan memperhatikan privasi
+- **Jalankan beberapa worker** (`uvicorn --workers 2`) karena model XGBoost di Python memakai CPU
+
+<Latihan>
+
+1. Kenapa memuat model di dalam fungsi `predict` adalah ide buruk?
+2. Pengguna mengirim `"nominal": -50000`. Apa yang terjadi di API ini, dan kenapa itu baik?
+3. Kapan kamu memilih batch daripada online?
+
+<Jawaban>
+
+1. Setiap request harus membaca file model dari disk dan membangunnya ulang di memori, sehingga latency naik drastis dan CPU terbuang. Model cukup dimuat sekali saat aplikasi mulai, lalu dipakai bersama oleh semua request.
+2. Pydantic menolaknya dengan status 422 karena `nominal` harus lebih dari 0. Model tidak pernah menerima input yang mustahil, dan pemanggil langsung tahu field mana yang salah.
+3. Saat prediksi tidak dibutuhkan seketika dan datanya banyak, misalnya skor risiko semua pelanggan setiap malam atau rekomendasi mingguan. Batch jauh lebih efisien dan lebih mudah dipantau.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.serving} />
+
+</Section>
+
+<Section id="docker" kicker="Bagian 5" title="Docker dan strategi deployment" short="Docker & rilis">
+
+<Intinya>Docker membungkus kode, library, dan model ke dalam satu image yang berjalan sama persis di laptop maupun server. Saat merilis model baru, jangan langsung mengganti model lama untuk semua pengguna. Rilis bertahap supaya masalah ketahuan sebelum berdampak besar.</Intinya>
+
+<Analogi title="Analogi kontainer pengiriman">Sebelum ada kontainer standar, setiap kapal dan pelabuhan menangani barang dengan cara berbeda. Kontainer membuat barang yang sama bisa dipindah dari kapal ke truk ke kereta tanpa dibongkar. Image Docker melakukan hal yang sama untuk aplikasi: "jalan di laptopku" berarti juga jalan di server.</Analogi>
+
+### Dockerfile mini-project
+
+Ditulis lengkap, tapi tidak di-build di lingkungan pembuatan modul ini.
+
+```dockerfile
+# ---- tahap 1: install dependency di image terpisah ----
+FROM python:3.12-slim AS builder
+WORKDIR /app
+COPY pyproject.toml .
+RUN pip install --no-cache-dir --prefix=/install "fastapi>=0.110" "uvicorn>=0.29" "xgboost>=2.0" "pandas>=2.0"
+
+# ---- tahap 2: image akhir yang ramping ----
+FROM python:3.12-slim
+WORKDIR /app
+COPY --from=builder /install /usr/local
+COPY src/ src/
+COPY models/model.json models/metadata.json models/
+ENV PYTHONPATH=/app/src PYTHONUNBUFFERED=1
+RUN useradd --create-home appuser
+USER appuser
+EXPOSE 8000
+HEALTHCHECK CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+CMD ["uvicorn", "fraud.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+```
+
+| Baris | Alasan |
+| --- | --- |
+| `python:3.12-slim` | Image dasar kecil, sehingga lebih cepat diunduh dan celah keamanannya lebih sedikit |
+| Dua tahap (*multi-stage*) | Alat build tidak ikut ke image akhir |
+| `COPY models/...` | Model dan metadata dibekukan di dalam image, sehingga versi kode dan versi model selalu cocok |
+| `useradd` dan `USER appuser` | Aplikasi tidak berjalan sebagai root, sehingga dampak serangan lebih kecil |
+| `HEALTHCHECK` | Orkestrator tahu kapan kontainer bermasalah dan perlu diganti |
+| `.dockerignore` | Data eksperimen, test, dan file Git tidak ikut masuk image |
+
+Perintah untuk mencoba di komputermu sendiri:
+
+```bash
+docker build -t fraud-service:latest .
+docker run -p 8000:8000 fraud-service:latest
+curl http://localhost:8000/health
+```
+
+### Strategi rilis model baru
+
+| Strategi | Cara kerja | Kelebihan | Risiko |
+| --- | --- | --- | --- |
+| Langsung ganti | Semua trafik pindah ke model baru sekaligus | Sederhana | Kalau buruk, semua pengguna terdampak |
+| Blue-green | Dua lingkungan lengkap; trafik dialihkan sekaligus, bisa dikembalikan seketika | Rollback sangat cepat | Butuh dua kali sumber daya |
+| Canary | Model baru melayani sebagian kecil trafik (misalnya 5%), lalu dinaikkan bertahap | Masalah ketahuan dengan dampak kecil | Butuh monitoring per versi |
+| Shadow | Model baru menerima salinan trafik, tapi keputusannya tidak dipakai | Uji nyata tanpa risiko ke pengguna | Biaya komputasi ganda |
+| A/B test | Dua model melayani kelompok pengguna berbeda untuk dibandingkan secara statistik | Mengukur dampak bisnis | Butuh waktu dan desain eksperimen |
+
+<RolloutLab />
+
+Untuk model fraud, **shadow lalu canary** adalah urutan yang umum: buktikan dulu bahwa model baru tidak lebih buruk dengan trafik sungguhan, baru kemudian serahkan keputusan secara bertahap.
+
+<Latihan>
+
+1. Kenapa file model sebaiknya ikut di dalam image, bukan diunduh saat kontainer berjalan?
+2. Model fraud baru akan dirilis. Kenapa shadow deployment cocok sebagai langkah pertama?
+
+<Jawaban>
+
+1. Supaya setiap image adalah paket yang tidak berubah: versi kode dan versi model pasti cocok, kontainer bisa langsung jalan tanpa bergantung pada layanan lain, dan rollback cukup dengan menjalankan image lama. Untuk model yang sangat besar, mengunduh dari registry saat start memang lebih praktis, asalkan versinya dikunci.
+2. Model baru menilai transaksi sungguhan, tapi keputusannya belum dipakai, sehingga tidak ada pembeli yang diblokir secara salah. Kita bisa membandingkan skor, porsi review, latency, dan nantinya label fraud, sebelum mempercayakan keputusan pada model baru.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.docker} />
+
+</Section>
+
+<Section id="monitoring" kicker="Bagian 6" title="Monitoring dan drift" short="Monitoring">
+
+<Intinya>Dunia berubah, dan model tidak ikut berubah dengan sendirinya. Pantau tiga hal: distribusi input (data drift), distribusi output dan metrik operasional (prediction drift), serta performa sungguhan saat label sudah tersedia. Saat perubahan terdeteksi, model dilatih ulang dengan data terbaru.</Intinya>
+
+### Tiga jenis perubahan
+
+| Jenis | Yang berubah | Contoh |
+| --- | --- | --- |
+| Data drift | Distribusi input, P(X) | Harga-harga naik, sehingga nominal transaksi rata-rata membesar |
+| Concept drift | Hubungan input dan target, P(y ∣ X) | Penipu mengubah taktik: device baru tidak lagi mencurigakan, lokasi jauh justru yang mencurigakan |
+| Prediction drift | Distribusi output model | Porsi transaksi yang dikirim ke review manual tiba-tiba melonjak |
+
+<Analogi title="Analogi dokter">Dokter yang belajar dari pasien 10 tahun lalu. **Data drift**: pasiennya sekarang rata-rata lebih tua. **Concept drift**: muncul penyakit baru yang gejalanya mirip penyakit lama tapi pengobatannya berbeda.</Analogi>
+
+### Mengukur drift dengan PSI
+
+**Population Stability Index** membandingkan proporsi data di setiap rentang (bin) antara data referensi (training) dan data sekarang:
+
+$$
+\text{PSI} = \sum_{i} (s_i - r_i) \ln\frac{s_i}{r_i}
+$$
+
+Panduan umum: **PSI < 0,1** stabil, **0,1–0,2** perlu diwaspadai, **> 0,2** drift signifikan. Uji Kolmogorov–Smirnov (KS) bisa melengkapinya. Hati-hati: dengan data sangat banyak, uji KS menandai perbedaan sekecil apa pun sebagai signifikan, sehingga PSI lebih praktis sebagai indikator besarnya perubahan.
+
+<CodeRunner title="psi.py" code={String.raw`
+"""PSI dengan NumPy: bandingkan nominal transaksi minggu 1 dan minggu 8 terhadap data referensi."""
+import numpy as np
+
+
+def psi(referensi, sekarang, bins=10):
+    if len(np.unique(referensi)) <= 2:                       # fitur biner
+        edges = np.array([-0.5, 0.5, 1.5])
+    else:
+        edges = np.unique(np.quantile(referensi, np.linspace(0, 1, bins + 1)))
+        edges[0], edges[-1] = -np.inf, np.inf
+    r = np.histogram(referensi, edges)[0] / len(referensi)
+    s = np.histogram(sekarang, edges)[0] / len(sekarang)
+    r, s = np.clip(r, 1e-4, None), np.clip(s, 1e-4, None)
+    return float(np.sum((s - r) * np.log(s / r)))
+
+
+def nominal(median, n, seed):
+    return np.round(median * np.random.default_rng(seed).lognormal(0, 0.9, n), -2)
+
+
+def device_baru(p, n, seed):
+    return np.random.default_rng(seed).binomial(1, p, n)
+
+
+ref_nom, ref_dev = nominal(150_000, 5_000, 0), device_baru(0.10, 5_000, 0)
+for nama, med, p, seed in [("minggu 1", 150_000, 0.10, 1), ("minggu 8", 220_000, 0.25, 2)]:
+    pn, pd = psi(ref_nom, nominal(med, 20_000, seed)), psi(ref_dev, device_baru(p, 20_000, seed))
+    print(f"{nama}: PSI nominal {pn:.3f} | PSI device_baru {pd:.3f}")
+`} />
+
+```text
+minggu 1: PSI nominal 0.003 | PSI device_baru 0.000
+minggu 8: PSI nominal 0.183 | PSI device_baru 0.177
+```
+
+Angkanya sedikit berbeda dari laporan `monitor.py` di bawah, karena data di sini dibangkitkan ulang dengan seed lain. Polanya sama.
+
+<DriftLab />
+
+### Eksperimen: minggu 1 lawan minggu 8
+
+Data minggu 8 disimulasikan setelah "perubahan pasar": nominal transaksi naik (median Rp150 ribu menjadi Rp220 ribu), porsi device baru naik dari 10% ke 25% karena update aplikasi, dan pola fraud bergeser.
+
+```text
+=== Minggu 8: setelah perubahan pasar (20,000 transaksi) ===
+fitur                PSI  status    p-value KS
+nominal            0.168  waspada     6.07e-95
+jam                0.003  stabil         0.766
+jarak_km           0.002  stabil         0.326
+umur_akun_hari     0.001  stabil          0.91
+frek_24jam         0.001  stabil         0.688
+device_baru        0.182  waspada     4.97e-86
+negara_beda        0.000  stabil             1
+rata-rata skor fraud: 0.0309 | porsi 'review': 16.5%
+PR-AUC (setelah label tersedia): 0.171
+```
+
+Di minggu 1, semua fitur ber-PSI di bawah 0,005 dan porsi review 7,4%. Di minggu 8, dua fitur masuk zona waspada, dan **porsi transaksi yang dikirim ke review melonjak dari 7,4% menjadi 16,5%**. Bagi tim operasional, ini berarti beban review manual lebih dari dua kali lipat. Metrik operasional seperti ini sering menjadi sinyal paling cepat dan paling mudah dipahami.
+
+### Jebakan: PR-AUC yang "tidak berubah"
+
+PR-AUC minggu 1 dan minggu 8 sama-sama 0,171. Apakah model baik-baik saja? Tidak. Porsi fraud di minggu 8 naik dari sekitar 1,5% menjadi 3,2%, dan PR-AUC dipengaruhi porsi kelas positif (Modul 3). Angka yang sama di dua kondisi berbeda tidak bisa langsung dibandingkan. Ukur juga metrik yang terkait langsung dengan keputusan bisnis.
+
+### Latih ulang: buktikan dengan angka
+
+Pada data uji minggu 8 (porsi fraud 3,17%), model lama dibandingkan dengan model yang dilatih ulang memakai data baru (threshold dipilih ulang dengan data kalibrasi terpisah):
+
+| Model | PR-AUC | Recall | Precision | Porsi review | Biaya per 10 ribu transaksi |
+| --- | --- | --- | --- | --- | --- |
+| Tanpa model (semua lolos) | – | 0% | – | 0% | Rp317,5 juta |
+| Model lama | 0,171 | 59,4% | 11,4% | 16,5% | Rp158,3 juta |
+| **Model hasil retrain** | **0,270** | **85,5%** | 7,8% | 35,0% | **Rp110,6 juta** |
+
+Retrain menurunkan total biaya sekitar 30%. Tapi perhatikan porsi review yang naik ke 35%: dengan asumsi biaya review Rp20 ribu, model memilih lebih banyak review. Kalau kapasitas tim review terbatas, batasan itu harus masuk ke perhitungan threshold. Keputusan seperti ini milik tim bisnis, dan tugas engineer adalah menyajikan angkanya dengan jelas.
+
+<RetrainLab />
+
+### Kapan melatih ulang?
+
+- **Terjadwal**, misalnya setiap bulan, cocok kalau perubahan berjalan pelan dan teratur
+- **Dipicu monitoring**, misalnya PSI melewati batas atau metrik bisnis menurun
+- Selalu lewat **gerbang kualitas dan rilis bertahap** (Bagian 5 dan 7), karena model baru belum tentu lebih baik
+
+Ingat **label delay**: label fraud sering baru diketahui berminggu-minggu kemudian, misalnya setelah ada laporan chargeback. Karena itu, pantau drift input dan output sebagai peringatan dini sambil menunggu label.
+
+<Latihan>
+
+1. PSI fitur `nominal` 0,35. Apa yang kamu lakukan?
+2. Kenapa porsi review bisa menjadi sinyal drift yang lebih cepat daripada PR-AUC?
+3. Kenapa data drift belum tentu berarti performa model turun?
+
+<Jawaban>
+
+1. PSI di atas 0,2 berarti drift signifikan. Selidiki penyebabnya: apakah perubahan nyata (inflasi, promo besar) atau bug di pipeline data (misalnya satuan berubah dari rupiah ke ribu rupiah). Kalau bug, perbaiki pipeline-nya. Kalau nyata, ukur dampaknya ke performa dan siapkan retrain.
+2. Porsi review bisa dihitung seketika dari output model, tanpa menunggu label. PR-AUC baru bisa dihitung setelah label fraud tersedia, yang bisa butuh berminggu-minggu.
+3. Model mungkin tetap akurat untuk rentang nilai yang baru, misalnya kalau pola fraud-nya tidak berubah dan modelnya cukup umum. Drift adalah peringatan untuk diperiksa, bukan bukti bahwa model rusak. Kepastian datang dari performa terhadap label.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.monitoring} />
+
+</Section>
+
+<Section id="cicd" kicker="Bagian 7" title="CI/CD dan testing untuk ML" short="CI/CD">
+
+<Intinya>Setiap perubahan kode, data, atau model harus melewati pipeline otomatis: test, training, gerbang kualitas, build, lalu rilis bertahap. Model yang tidak memenuhi standar minimum otomatis ditolak, sehingga model lama tetap melayani pengguna.</Intinya>
+
+### CI, CD, dan CT
+
+- **Continuous Integration (CI):** setiap push atau pull request menjalankan test otomatis
+- **Continuous Delivery/Deployment (CD):** artefak yang lolos otomatis dikemas dan dirilis, idealnya bertahap
+- **Continuous Training (CT):** training ulang otomatis, terjadwal atau dipicu monitoring, khusus untuk ML
+
+### Gerbang kualitas
+
+<CodeRunner title="quality_gate.py" code={String.raw`
+"""Gerbang kualitas: daftar kegagalan kosong berarti model boleh dirilis."""
+BATAS = {"pr_auc": 0.12, "roc_auc": 0.80}
+
+
+def cek(metrik: dict, batas: dict = BATAS) -> list[str]:
+    return [f"{k} = {metrik[k]:.3f} di bawah batas {v}" for k, v in batas.items() if metrik[k] < v]
+
+
+for nama, metrik in [("xgb_d3", {"pr_auc": 0.134, "roc_auc": 0.849}),
+                     ("xgb_d8", {"pr_auc": 0.088, "roc_auc": 0.801}),
+                     ("model buruk", {"pr_auc": 0.090, "roc_auc": 0.780})]:
+    gagal = cek(metrik)
+    print(f"{nama:12s}", "LOLOS (exit 0)" if not gagal else f"GAGAL (exit 1): {gagal}")
+`} />
+
+```text
+xgb_d3       LOLOS (exit 0)
+xgb_d8       GAGAL (exit 1): ['pr_auc = 0.088 di bawah batas 0.12']
+model buruk  GAGAL (exit 1): ['pr_auc = 0.090 di bawah batas 0.12', 'roc_auc = 0.780 di bawah batas 0.8']
+```
+
+Daftar kegagalan yang tidak kosong membuat script keluar dengan exit code 1. Exit code bukan 0 menghentikan pipeline CI, sehingga model buruk tidak pernah sampai ke tahap build. Gerbang yang lebih kuat juga membandingkan model baru dengan **model yang sedang di produksi** pada data uji yang sama, bukan hanya dengan batas tetap.
+
+<GateLab />
+
+### Pipeline GitHub Actions
+
+Ditulis lengkap, tapi tidak dijalankan di lingkungan pembuatan modul ini.
+
+```yaml
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-train-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Latih model
+        run: python -m fraud.train
+        env:
+          PYTHONPATH: src
+      - name: Gerbang kualitas model
+        run: python -m fraud.quality_gate
+        env:
+          PYTHONPATH: src
+      - name: Test API
+        run: pytest -q
+```
+
+### Jenis test untuk sistem ML
+
+| Jenis | Memeriksa | Contoh |
+| --- | --- | --- |
+| Unit test | Fungsi kecil | PSI bernilai 0 untuk dua distribusi identik |
+| Validasi data | Skema, rentang, nilai kosong, duplikat | Kolom `jam` selalu 0–23; tidak ada nominal negatif |
+| Kualitas model | Metrik di atas batas, tidak lebih buruk dari model produksi | Gerbang kualitas |
+| Perilaku model | Arah prediksi masuk akal | Transaksi mencurigakan harus berskor lebih tinggi daripada transaksi biasa |
+| API | Kontrak input dan output | Input tidak valid ditolak dengan status 422 |
+| Beban (load) | Latency dan throughput | p95 latency di bawah 100 ms pada 200 request per detik |
+
+Test perilaku seperti `test_transaksi_mencurigakan_lebih_berisiko` sangat berguna: ia menangkap model yang secara metrik terlihat wajar tapi logikanya terbalik, misalnya karena urutan kolom tertukar.
+
+<Latihan>
+
+1. Kenapa gerbang kualitas sebaiknya juga membandingkan dengan model produksi, bukan hanya dengan batas tetap?
+2. Seseorang mengubah urutan kolom fitur di API secara tidak sengaja. Test mana yang paling mungkin menangkapnya?
+
+<Jawaban>
+
+1. Batas tetap hanya menjamin model "tidak terlalu buruk". Model baru bisa lolos batas tapi tetap lebih buruk daripada model yang sedang dipakai, sehingga rilisnya justru menurunkan kualitas layanan.
+2. Test perilaku (transaksi mencurigakan harus lebih berisiko), dan test yang membandingkan prediksi API dengan prediksi langsung dari model untuk input yang sama. Metrik agregat mungkin tidak langsung menunjukkan masalah, tapi arah prediksi untuk contoh yang jelas akan salah.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.cicd} />
+
+</Section>
+
+<Section id="proyek" kicker="Mini-project" title="Layanan fraud detection end-to-end" short="Mini-project">
+
+<Intinya>Kamu akan membangun layanan fraud detection lengkap: data sintetis dengan skenario drift, training dengan experiment tracking, paket model beserta metadata, API FastAPI dengan 6 test, monitoring drift, gerbang kualitas, Dockerfile, dan pipeline CI.</Intinya>
+
+### Struktur proyek
+
+```text
+fraud-service/
+├── pyproject.toml
+├── Dockerfile
+├── .dockerignore
+├── .gitignore
+├── .github/workflows/ci.yml
+├── src/fraud/
+│   ├── __init__.py
+│   ├── data.py            # data sintetis + skenario drift
+│   ├── train.py           # training, MLflow, simpan model + metadata
+│   ├── app.py             # API FastAPI
+│   ├── monitor.py         # PSI, uji KS, performa
+│   └── quality_gate.py    # batas metrik untuk CI
+├── models/                # model.json + metadata.json (dibuat oleh train.py)
+└── tests/
+    └── test_app.py
+```
+
+### Kode: `pyproject.toml`
+
+```toml
+[project]
+name = "fraud-service"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["fastapi>=0.110", "uvicorn>=0.29", "xgboost>=2.0", "pandas>=2.0", "scikit-learn>=1.4", "scipy>=1.11"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27", "mlflow-skinny>=2.10"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+```
+
+### Kode: `data.py`
+
+```python
+"""Data transaksi sintetis dengan pola fraud yang bisa dijelaskan, plus skenario drift untuk latihan monitoring."""
+import numpy as np
+import pandas as pd
+
+FITUR = ["nominal", "jam", "jarak_km", "umur_akun_hari", "frek_24jam", "device_baru", "negara_beda"]
+
+
+def buat_data(n: int, seed: int = 0, drift: bool = False) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    median_nominal = 220_000 if drift else 150_000              # drift: harga-harga naik
+    p_device_baru = 0.25 if drift else 0.10                      # drift: update aplikasi memaksa login ulang
+    df = pd.DataFrame({
+        "nominal": np.round(median_nominal * rng.lognormal(0, 0.9, n), -2),
+        "jam": rng.integers(0, 24, n),
+        "jarak_km": np.round(rng.exponential(5, n), 1),
+        "umur_akun_hari": rng.exponential(400, n).astype(int),
+        "frek_24jam": rng.poisson(2, n),
+        "device_baru": rng.binomial(1, p_device_baru, n),
+        "negara_beda": rng.binomial(1, 0.02, n),
+    })
+    malam = (df["jam"] < 5).astype(float)
+    bobot_device = 0.6 if drift else 1.8                         # drift konsep: device baru tak lagi mencurigakan
+    bobot_jarak = 0.12 if drift else 0.03                        # drift konsep: penipu kini memakai lokasi jauh
+    logit = (-5.6 + 1.2 * np.log(df["nominal"] / 150_000) + 0.8 * malam + bobot_jarak * df["jarak_km"]
+             - 0.002 * df["umur_akun_hari"] + 0.25 * df["frek_24jam"] + bobot_device * df["device_baru"]
+             + 2.5 * df["negara_beda"])
+    df["fraud"] = rng.binomial(1, 1 / (1 + np.exp(-logit)))
+    return df
+```
+
+### Kode: `train.py`
+
+```python
+"""Training dengan experiment tracking (MLflow), pemilihan model terbaik, dan penyimpanan artefak + metadata."""
+import hashlib
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
+os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")   # versi MLflow baru menyarankan backend database
+import mlflow
+import numpy as np
+from sklearn.metrics import average_precision_score, roc_auc_score
+from sklearn.model_selection import train_test_split
+from xgboost import XGBClassifier
+
+from fraud.data import FITUR, buat_data
+
+ROOT = Path(__file__).resolve().parents[2]
+MODEL_DIR = ROOT / "models"
+BIAYA_FN, BIAYA_FP = 1_000_000, 20_000          # dari Modul 3: fraud lolos lawan review manual
+
+
+def threshold_termurah(y: np.ndarray, p: np.ndarray) -> tuple[float, int]:
+    kandidat = np.arange(0.01, 0.91, 0.01)
+    biaya = [int(((p >= t) & (y == 0)).sum() * BIAYA_FP + ((p < t) & (y == 1)).sum() * BIAYA_FN) for t in kandidat]
+    i = int(np.argmin(biaya))
+    return float(round(kandidat[i], 2)), biaya[i]
+
+
+def main() -> None:
+    df = buat_data(60_000, seed=0)
+    hash_data = hashlib.sha256(df.to_csv(index=False).encode()).hexdigest()[:12]
+    X_tr, X_va, y_tr, y_va = train_test_split(df[FITUR], df["fraud"], test_size=0.25, stratify=df["fraud"], random_state=0)
+
+    mlflow.set_tracking_uri(f"file:{ROOT / 'mlruns'}")
+    mlflow.set_experiment("fraud-detection")
+    kandidat = [
+        {"max_depth": 3, "learning_rate": 0.1, "n_estimators": 300},
+        {"max_depth": 5, "learning_rate": 0.05, "n_estimators": 400},
+        {"max_depth": 8, "learning_rate": 0.1, "n_estimators": 400},
+    ]
+    hasil = []
+    for params in kandidat:
+        with mlflow.start_run(run_name=f"xgb_d{params['max_depth']}"):
+            model = XGBClassifier(**params, random_state=0, eval_metric="aucpr").fit(X_tr, y_tr)
+            p = model.predict_proba(X_va)[:, 1]
+            metrik = {"pr_auc": average_precision_score(y_va, p), "roc_auc": roc_auc_score(y_va, p)}
+            t, biaya = threshold_termurah(y_va.to_numpy(), p)
+            metrik.update(threshold=t, biaya_val=biaya)
+            mlflow.log_params({**params, "data_hash": hash_data})
+            mlflow.log_metrics(metrik)
+            hasil.append((metrik, params, model))
+            print(f"d={params['max_depth']} lr={params['learning_rate']}: PR-AUC {metrik['pr_auc']:.3f} | "
+                  f"ROC-AUC {metrik['roc_auc']:.3f} | threshold {t} | biaya Rp{biaya / 1e6:.1f} juta")
+
+    metrik, params, model = max(hasil, key=lambda h: h[0]["pr_auc"])
+    versi = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    MODEL_DIR.mkdir(exist_ok=True)
+    model.save_model(MODEL_DIR / "model.json")
+    metadata = {
+        "versi": versi, "fitur": FITUR, "params": params, "data_hash": hash_data,
+        "metrik_validasi": {k: round(float(v), 4) for k, v in metrik.items()},
+        "threshold": metrik["threshold"],
+        "referensi_fitur": {f: X_tr[f].tolist()[:5000] for f in FITUR},   # sampel untuk monitoring drift
+    }
+    (MODEL_DIR / "metadata.json").write_text(json.dumps(metadata))
+    print(f"\nModel terpilih: max_depth={params['max_depth']} | versi {versi} | data {hash_data}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+### Kode: `app.py`
+
+```python
+"""Layanan prediksi fraud dengan FastAPI: validasi input, health check, prediksi tunggal dan batch."""
+import json
+import logging
+import time
+from pathlib import Path
+
+import pandas as pd
+from fastapi import FastAPI, Request
+from pydantic import BaseModel, Field
+from xgboost import XGBClassifier
+
+MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
+log = logging.getLogger("fraud-api")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+
+# ---------- muat model SEKALI saat aplikasi mulai, bukan di setiap request ----------
+META = json.loads((MODEL_DIR / "metadata.json").read_text())
+MODEL = XGBClassifier()
+MODEL.load_model(MODEL_DIR / "model.json")
+FITUR = META["fitur"]
+
+
+class Transaksi(BaseModel):
+    nominal: float = Field(gt=0, le=1_000_000_000, description="Nominal dalam rupiah")
+    jam: int = Field(ge=0, le=23)
+    jarak_km: float = Field(ge=0, le=20_000)
+    umur_akun_hari: int = Field(ge=0)
+    frek_24jam: int = Field(ge=0, le=1_000)
+    device_baru: bool
+    negara_beda: bool
+
+
+class Prediksi(BaseModel):
+    probabilitas_fraud: float
+    keputusan: str
+    versi_model: str
+
+
+app = FastAPI(title="Layanan Deteksi Fraud", version=META["versi"])
+
+
+@app.middleware("http")
+async def catat_latency(request: Request, call_next):
+    t0 = time.perf_counter()
+    response = await call_next(request)
+    log.info("%s %s %d %.1fms", request.method, request.url.path, response.status_code, (time.perf_counter() - t0) * 1000)
+    return response
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"status": "ok", "versi_model": META["versi"]}
+
+
+def _prediksi(daftar: list[Transaksi]) -> list[Prediksi]:
+    df = pd.DataFrame([t.model_dump() for t in daftar])[FITUR].astype(float)
+    proba = MODEL.predict_proba(df)[:, 1]
+    return [Prediksi(probabilitas_fraud=round(float(p), 4),
+                     keputusan="review" if p >= META["threshold"] else "lolos",
+                     versi_model=META["versi"]) for p in proba]
+
+
+@app.post("/predict", response_model=Prediksi)
+def predict(transaksi: Transaksi) -> Prediksi:
+    return _prediksi([transaksi])[0]
+
+
+@app.post("/predict/batch", response_model=list[Prediksi])
+def predict_batch(daftar: list[Transaksi]) -> list[Prediksi]:
+    return _prediksi(daftar)
+```
+
+### Kode: `monitor.py`
+
+```python
+"""Monitoring: deteksi data drift dengan PSI dan uji KS, lalu cek performa saat label sudah tersedia."""
+import json
+from pathlib import Path
+
+import numpy as np
+from scipy.stats import ks_2samp
+from sklearn.metrics import average_precision_score
+from xgboost import XGBClassifier
+
+from fraud.data import FITUR, buat_data
+
+MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
+
+
+def psi(referensi: np.ndarray, sekarang: np.ndarray, bins: int = 10) -> float:
+    """Population Stability Index: seberapa jauh distribusi sekarang bergeser dari distribusi referensi."""
+    if len(np.unique(referensi)) <= 2:                                   # fitur biner
+        edges = np.array([-0.5, 0.5, 1.5])
+    else:
+        edges = np.unique(np.quantile(referensi, np.linspace(0, 1, bins + 1)))
+        edges[0], edges[-1] = -np.inf, np.inf
+    r = np.histogram(referensi, edges)[0] / len(referensi)
+    s = np.histogram(sekarang, edges)[0] / len(sekarang)
+    r, s = np.clip(r, 1e-4, None), np.clip(s, 1e-4, None)
+    return float(np.sum((s - r) * np.log(s / r)))
+
+
+def status(nilai: float) -> str:
+    return "stabil" if nilai < 0.1 else ("waspada" if nilai < 0.2 else "DRIFT")
+
+
+def laporan(nama: str, df, meta: dict, model: XGBClassifier) -> None:
+    print(f"\n=== {nama} ({len(df):,} transaksi) ===")
+    print(f"{'fitur':16s} {'PSI':>7s}  {'status':8s} {'p-value KS':>11s}")
+    for f in FITUR:
+        ref = np.array(meta["referensi_fitur"][f])
+        nilai = psi(ref, df[f].to_numpy())
+        p = ks_2samp(ref, df[f].to_numpy()).pvalue
+        print(f"{f:16s} {nilai:7.3f}  {status(nilai):8s} {p:11.3g}")
+    proba = model.predict_proba(df[FITUR].astype(float))[:, 1]
+    print(f"rata-rata skor fraud: {proba.mean():.4f} | porsi 'review': {(proba >= meta['threshold']).mean():.1%}")
+    print(f"PR-AUC (setelah label tersedia): {average_precision_score(df['fraud'], proba):.3f}")
+
+
+if __name__ == "__main__":
+    meta = json.loads((MODEL_DIR / "metadata.json").read_text())
+    model = XGBClassifier()
+    model.load_model(MODEL_DIR / "model.json")
+    print(f"Model versi {meta['versi']} | PR-AUC validasi saat training: {meta['metrik_validasi']['pr_auc']:.3f}")
+    laporan("Minggu 1: kondisi normal", buat_data(20_000, seed=2), meta, model)
+    laporan("Minggu 8: setelah perubahan pasar", buat_data(20_000, seed=3, drift=True), meta, model)
+```
+
+### Kode: `quality_gate.py`
+
+```python
+"""Gerbang kualitas: model baru hanya boleh dirilis kalau metriknya lolos batas minimum."""
+import json
+import sys
+from pathlib import Path
+
+BATAS = {"pr_auc": 0.12, "roc_auc": 0.80}
+MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
+
+
+def cek(metrik: dict, batas: dict = BATAS) -> list[str]:
+    return [f"{k} = {metrik[k]:.3f} di bawah batas {v}" for k, v in batas.items() if metrik[k] < v]
+
+
+if __name__ == "__main__":
+    metrik = json.loads((MODEL_DIR / "metadata.json").read_text())["metrik_validasi"]
+    gagal = cek(metrik)
+    for k in BATAS:
+        print(f"{k}: {metrik[k]:.3f} (batas {BATAS[k]})")
+    if gagal:
+        print("GAGAL:", "; ".join(gagal))
+        sys.exit(1)                     # exit code bukan 0 menghentikan pipeline CI
+    print("LOLOS: model boleh dirilis")
+```
+
+### Kode: `test_app.py`
+
+```python
+from fastapi.testclient import TestClient
+
+from fraud.app import app
+
+client = TestClient(app)
+CONTOH = {"nominal": 150000, "jam": 14, "jarak_km": 3.2, "umur_akun_hari": 800,
+          "frek_24jam": 2, "device_baru": False, "negara_beda": False}
+MENCURIGAKAN = {"nominal": 9500000, "jam": 2, "jarak_km": 40, "umur_akun_hari": 3,
+                "frek_24jam": 12, "device_baru": True, "negara_beda": True}
+
+
+def test_health():
+    r = client.get("/health")
+    assert r.status_code == 200 and r.json()["status"] == "ok"
+
+
+def test_prediksi_valid():
+    r = client.post("/predict", json=CONTOH)
+    assert r.status_code == 200
+    body = r.json()
+    assert 0 <= body["probabilitas_fraud"] <= 1
+    assert body["keputusan"] in {"lolos", "review"}
+
+
+def test_transaksi_mencurigakan_lebih_berisiko():
+    biasa = client.post("/predict", json=CONTOH).json()["probabilitas_fraud"]
+    aneh = client.post("/predict", json=MENCURIGAKAN).json()["probabilitas_fraud"]
+    assert aneh > biasa
+
+
+def test_input_tidak_valid_ditolak():
+    r = client.post("/predict", json={**CONTOH, "jam": 27})
+    assert r.status_code == 422                        # validasi Pydantic, model tidak pernah dipanggil
+
+
+def test_field_hilang_ditolak():
+    r = client.post("/predict", json={k: v for k, v in CONTOH.items() if k != "nominal"})
+    assert r.status_code == 422
+
+
+def test_batch_sama_dengan_tunggal():
+    tunggal = [client.post("/predict", json=t).json() for t in (CONTOH, MENCURIGAKAN)]
+    batch = client.post("/predict/batch", json=[CONTOH, MENCURIGAKAN]).json()
+    assert tunggal == batch
+```
+
+### Menjalankan proyek
+
+```bash
+pip install -e ".[dev]"
+export PYTHONPATH=src
+python -m fraud.train          # latih dan simpan model
+python -m fraud.quality_gate   # cek kualitas
+pytest -q                      # test API
+python -m fraud.monitor        # laporan drift
+uvicorn fraud.app:app --reload # jalankan API, buka http://localhost:8000/docs
+```
+
+### Output `train.py`
+
+```text
+d=3 lr=0.1: PR-AUC 0.134 | ROC-AUC 0.849 | threshold 0.04 | biaya Rp117.0 juta
+d=5 lr=0.05: PR-AUC 0.115 | ROC-AUC 0.844 | threshold 0.02 | biaya Rp119.4 juta
+d=8 lr=0.1: PR-AUC 0.088 | ROC-AUC 0.801 | threshold 0.01 | biaya Rp145.3 juta
+
+Model terpilih: max_depth=3 | versi 20261206-053028 | data 305d35859009
+```
+
+Versi model berupa waktu training, jadi akan berbeda saat kamu menjalankannya. Metriknya akan sama karena semua seed dikunci.
+
+### Cara membaca hasilnya
+
+- **Setiap model bisa dilacak.** Versi, hash data, parameter, metrik, dan threshold tersimpan bersama model, dan setiap respons API menyebutkan versinya.
+- **API menolak input yang mustahil** sebelum model dipanggil, dan keenam test memastikan perilaku ini tetap terjaga setiap kali kode berubah.
+- **Monitoring menangkap perubahan sebelum label datang.** Lonjakan porsi review dari 7,4% ke 16,5% dan PSI dua fitur di zona waspada sudah terlihat di minggu 8.
+- **Retrain terbukti bermanfaat**, dengan biaya per 10 ribu transaksi turun dari Rp158,3 juta ke Rp110,6 juta. Tapi keputusan rilisnya tetap harus mempertimbangkan kapasitas tim review.
+- **FastAPI otomatis membuat dokumentasi interaktif** di `/docs`, sehingga tim lain bisa langsung mencoba API tanpa membaca kode.
+
+<Latihan title="Tantangan (pilih minimal dua)">
+
+1. Build dan jalankan image Docker di komputermu, lalu panggil `/predict` dengan `curl`.
+2. Tambahkan pencatatan setiap prediksi ke file JSON Lines, lalu buat `monitor.py` membaca dari log itu, bukan dari data simulasi.
+3. Ubah gerbang kualitas supaya model baru juga harus mengungguli model produksi pada data uji yang sama.
+4. Tambahkan validasi data sebelum training: tolak data dengan nilai kosong, jam di luar 0–23, atau nominal tidak positif.
+5. Implementasikan shadow deployment sederhana: API memanggil dua model, mengembalikan keputusan model lama, dan mencatat skor keduanya.
+
+Simpan di GitHub dengan README yang menjelaskan arsitektur dan cara menjalankannya. Proyek ini menunjukkan bahwa kamu bisa membawa model sampai ke produksi, kemampuan yang sangat dicari untuk posisi magang ML engineer.
+
+</Latihan>
+
+</Section>
+
+<Section id="ringkasan" kicker="Penutup" title="Ringkasan, kesalahan umum, dan cek pemahaman" short="Ringkasan">
+
+<Intinya>MLOps menjaga model tetap bisa diulang, dipanggil, dirilis dengan aman, dan diawasi. Catat setiap eksperimen, kemas model bersama metadatanya, validasi setiap input, rilis bertahap lewat gerbang kualitas, dan pantau drift serta metrik bisnis supaya kamu tahu kapan model perlu dilatih ulang.</Intinya>
+
+### Satu tabel untuk diingat
+
+| Konsep | Satu kalimat | Akan muncul lagi di |
+| --- | --- | --- |
+| Siklus hidup model | Data, training, evaluasi, registry, deploy, monitoring, ulangi | Setiap proyek ML di produksi |
+| Experiment tracking | Parameter, metrik, versi data, dan kode untuk setiap run | Riset dan tuning |
+| Metadata model | Fitur, threshold, versi, dan referensi ikut bersama model | Registry, audit |
+| FastAPI + Pydantic | Validasi input sebelum menyentuh model | Semua layanan ML dan LLM |
+| Batch lawan online | Throughput lawan latency | Desain sistem (Modul 10) |
+| Docker multi-stage | Image kecil, non-root, dengan health check | Deployment di mana pun |
+| Canary dan shadow | Rilis bertahap, uji dengan trafik nyata | Rilis model dan prompt LLM |
+| PSI | Ukuran pergeseran distribusi; > 0,2 berarti drift | Monitoring data |
+| Metrik operasional | Porsi review dan latency sebagai sinyal cepat | Monitoring bisnis |
+| Gerbang kualitas | Model buruk berhenti di CI | CI/CD/CT |
+
+### Kesalahan umum
+
+- **Tidak mencatat eksperimen**, sehingga hasil terbaik tidak bisa diulang.
+- **Threshold dan daftar fitur ditulis langsung di kode API**, terpisah dari modelnya.
+- **Memuat model di setiap request.**
+- **Merilis model baru langsung ke semua pengguna** tanpa shadow atau canary.
+- **Hanya memantau server** (CPU, error 500) tanpa memantau data dan prediksi.
+- **Membandingkan metrik di dua periode** tanpa memperhatikan perubahan porsi kelas.
+
+### Cek pemahaman (gaya pertanyaan interview)
+
+<Latihan title="Pertanyaan">
+
+1. Bagaimana kamu membawa model dari notebook ke produksi?
+2. Apa itu training-serving skew, dan bagaimana mencegahnya?
+3. Jelaskan perbedaan data drift dan concept drift, dan cara mendeteksinya.
+4. Bagaimana kamu merilis versi baru model fraud dengan aman?
+5. Apa yang kamu masukkan ke pipeline CI untuk proyek ML?
+
+<Jawaban>
+
+1. Pindahkan logika ke package yang dites (Modul 2), catat eksperimen dan pilih model dengan metrik yang tepat, simpan model bersama metadatanya (fitur, threshold, versi, hash data), sajikan lewat API dengan validasi input, kemas dalam image Docker, rilis lewat pipeline CI/CD dengan gerbang kualitas dan rilis bertahap, lalu pantau drift, performa, dan metrik bisnis.
+2. Perbedaan antara cara fitur dihitung atau data diproses saat training dan saat serving, sehingga model menerima input yang berbeda dari yang dipelajarinya. Cegah dengan memakai satu kode fitur yang sama untuk keduanya, menyimpan daftar dan urutan fitur bersama model, test yang membandingkan hasil API dengan model langsung, dan monitoring distribusi input.
+3. Data drift adalah perubahan distribusi input, P(X), dan dideteksi dengan PSI atau uji statistik terhadap data referensi tanpa perlu label. Concept drift adalah perubahan hubungan input dan target, P(y ∣ X). Concept drift baru benar-benar terlihat dari performa terhadap label, dengan metrik operasional seperti porsi review sebagai peringatan dini.
+4. Latih dan evaluasi dengan data terbaru, lewatkan gerbang kualitas yang juga membandingkan dengan model produksi, jalankan dulu dalam mode shadow untuk membandingkan skor dan porsi review dengan trafik nyata, lalu canary ke sebagian kecil trafik dengan monitoring per versi, dan naikkan bertahap. Siapkan rollback cepat ke versi sebelumnya.
+5. Unit test, validasi data, training (atau evaluasi model kandidat), gerbang kualitas berdasarkan metrik dan perbandingan dengan model produksi, test perilaku model, test kontrak API, lalu build image. Untuk deployment, tambahkan rilis bertahap dan pengecekan metrik setelah rilis.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.akhir} />
+
+### Sebelum lanjut ke Modul 10
+
+<Checklist items={[
+  'Aku bisa menggambar siklus hidup model dan menyebutkan kegagalan di setiap tahapnya',
+  'Aku bisa mencatat dan membandingkan eksperimen dengan MLflow',
+  'Aku bisa menyimpan model bersama metadata yang lengkap',
+  'Aku bisa membuat API FastAPI dengan validasi, health check, dan test',
+  'Aku bisa menjelaskan isi Dockerfile dan strategi rilis canary serta shadow',
+  'Aku bisa menghitung PSI dan membaca laporan drift',
+  'Aku bisa menulis gerbang kualitas dan pipeline CI untuk proyek ML',
+]} />
+
+**Selanjutnya, Modul 10 — Capstone & AI System Design:** merancang sistem AI end-to-end, trade-off arsitektur, evaluasi, responsible AI, dan latihan pertanyaan interview AI engineer.
+
+</Section>

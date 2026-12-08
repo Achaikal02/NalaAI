@@ -1,0 +1,930 @@
+import { Section, Intinya, Analogi, Target, Latihan, Jawaban, Cek, Quiz, Checklist } from '../../components/mdx/Blocks'
+import { CodeRunner } from '../../components/mdx/Code'
+import { BpeLab, EmbeddingLab, AttentionCalcLab, ScaleLab, AttentionMapLab, BlockParamLab, NextTokenLab, DecodingLab, MiniGptLab } from '../../components/labs/modul5'
+import { QUIZ } from './quiz.en'
+
+<Section id="pengantar" kicker="Introduction" title="The engine behind every LLM" short="Introduction">
+
+Every modern LLM, from GPT to Claude, is built on one architecture: the **Transformer**. The good news is that you already know almost all of its parts from Modules 1–4: dot products, matrix multiplication, softmax, LayerNorm, residual connections, and AdamW. This module assembles those parts into an engine that can understand and generate text.
+
+| Question | Covered in |
+| --- | --- |
+| How is text turned into numbers? | Part 1 |
+| How can those numbers carry meaning? | Part 2 |
+| What exactly is “attention”? | Part 3 |
+| Why do we need many heads and position information? | Part 4 |
+| What does one Transformer block look like, and where do GPT-2's 124 million parameters come from? | Part 5 |
+| How does a model learn from raw text? | Part 6 |
+| How does a model choose the next word, and why can it hallucinate? | Part 7 |
+
+### How to use this module
+
+1. One section per session, about 45 minutes. Part 3 is the heart of the module, so set aside extra time.
+2. Every number in the text comes from a real run. Several labs run **the mini-GPT from the mini-project right in your browser**, using the same weights as its PyTorch model (loaded once, about 0.7 MB).
+3. numpy code can run in the browser. PyTorch code is shown with its original output.
+4. Do the exercises before opening the answers.
+
+**A note on language:** the mini-GPT in this module was trained on a small corpus of simple **Indonesian** sentences, so the labs that run it read and write Indonesian. You do not need to know Indonesian to follow along; the text explains the few words that matter. The mechanics are identical for any language.
+
+<Target>**Goal for this module:** you can compute attention by hand, explain every component of a Transformer block and why it is there, and train your own mini-GPT that generates sentences.</Target>
+
+</Section>
+
+<Section id="tokenisasi" kicker="Part 1" title="Tokenization: breaking text into pieces" short="Tokenization">
+
+<Intinya>A model does not read letters or words, but **tokens**: pieces of text, each with an ID number. Modern LLMs use *subword tokenization* such as BPE, which sits between single characters and whole words.</Intinya>
+
+### Three ways to cut up text
+
+| Approach | Example for “eating” | Strengths | Weaknesses |
+| --- | --- | --- | --- |
+| Per character | e · a · t · i · n · g | Very small vocabulary, no unknown words | Very long sequences, meaning has to be assembled from scratch |
+| Per word | eating | Short sequences, every token is meaningful | Huge vocabulary; new words or typos are unknown |
+| **Subword** | eat · ing | Balanced: common words stay whole, rare words are split | The splits are sometimes unintuitive |
+
+Subwords suit languages with lots of affixes. In English, “eat”, “eating”, “eater”, and “overeat” share the piece “eat”, so what the model learns from one word carries over to the others. Indonesian, the language of this module's corpus, works the same way: “makan” (eat), “makanan” (food), “dimakan” (eaten), and “pemakan” (eater) all share “makan”.
+
+### BPE: merge the pair that appears most often
+
+Byte Pair Encoding (BPE) starts from characters, then repeatedly merges **the pair of tokens that most often appear side by side**. Here is an example on a small Indonesian corpus, “makan makanan dimakan pemakan makan minum minuman diminum” (eat, food, eaten, eater, eat, drink, beverage, drunk). The `_` marks the end of a word:
+
+| Step | Pair merged | Count | Total tokens |
+| --- | --- | --- | --- |
+| Start | (all characters) | | 58 |
+| 1 | a + n → **an** | 7 times | 51 |
+| 2 | an + _ → **an_** | 6 times | 45 |
+| 3 | m + a → **ma** | 5 times | 40 |
+| 4 | ma + k → **mak** | 5 times | 35 |
+| 5 | mak + an_ → **makan_** | 4 times | 31 |
+| 6 | m + i → **mi** | 3 times | 28 |
+
+After 6 steps, “dimakan” becomes `d · i · makan_`, and “pemakan” becomes `p · e · makan_`. BPE discovered on its own that “makan” (eat) is an important unit, without being told any grammar rules. Real tokenizers run tens of thousands of merges like this. GPT-2, for example, has a vocabulary of 50,257 tokens. You can type your own English text into the lab too.
+
+<BpeLab />
+
+<CodeRunner title="bpe_manual.py" code={String.raw`
+from collections import Counter
+
+corpus = "makan makanan dimakan pemakan makan minum minuman diminum"
+words = [list(w) + ["_"] for w in corpus.split()]     # "_" marks the end of a word
+
+def most_common_pair(words):
+    counts = Counter()
+    for w in words:
+        for a, b in zip(w, w[1:]):
+            counts[(a, b)] += 1
+    return counts.most_common(1)[0]
+
+def merge(words, pair):
+    a, b = pair
+    result = []
+    for w in words:
+        new, i = [], 0
+        while i < len(w):
+            if i < len(w) - 1 and w[i] == a and w[i + 1] == b:
+                new.append(a + b); i += 2
+            else:
+                new.append(w[i]); i += 1
+        result.append(new)
+    return result
+
+print("start :", sum(len(w) for w in words), "tokens")
+for step in range(1, 7):
+    (p, n) = most_common_pair(words)
+    words = merge(words, p)
+    print(f"merge {step}: '{p[0]}' + '{p[1]}' -> '{p[0] + p[1]}' (seen {n}x) | total {sum(len(w) for w in words)} tokens")
+print([" ".join(w) for w in words])
+`} />
+
+### Why tokenization matters to an AI engineer
+
+- **Cost and context limits are counted in tokens.** Tokenizers trained mostly on English text often split other languages into more tokens, so text with the same meaning can cost more and fill the context faster.
+- **Many LLM “blunders” come from tokenization.** The model does not see individual letters, so counting the letters in a word or spelling it backward can be hard. Numbers can also be cut oddly, for example “2026” into “20” and “26”.
+- **Tokenizer and model come as a pair.** The model only understands the IDs from the tokenizer used in training. Changing the tokenizer means retraining the embeddings.
+
+<Latihan>
+
+1. Continue the BPE above by one step. Which pair is likely to be merged next? Check with the lab.
+2. Why is per-word tokenization bad for a long, rare word like “uncharacteristically”?
+3. Why can an LLM get “how many r's are in ‘strawberry’” wrong?
+
+<Jawaban>
+
+1. After step 6, “minum” (drink) appears as `mi · n · u · m · _` in three words (minum, minuman, diminum). The candidates are `mi + n`, `n + u`, or `u + m`, each appearing 3 times. Merging continues until the token `minum` forms.
+2. Long, rarely used derived words are probably not in the vocabulary, so they become an “unknown” token and their meaning is lost. Subwords can split it into meaningful pieces like “un · character · istic · ally”.
+3. The model does not see individual letters but tokens like “str” and “awberry”. The number of “r” letters is not directly available, so the model has to “guess” it from patterns it has learned.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.token} />
+
+</Section>
+
+<Section id="embedding" kicker="Part 2" title="Embeddings: from IDs to meaning" short="Embeddings">
+
+<Intinya>An embedding turns each token ID into a dense vector of numbers, for example 768 of them. These vectors are learned during training, so tokens with similar meanings end up close together, just like the movie rating example in Module 1.</Intinya>
+
+### From one-hot to dense vectors
+
+A token ID is just a serial number. Number 3 is no “closer” to number 4 than to number 4,000. The naive approach is **one-hot**: a vector as long as the vocabulary, all zeros except a single 1. These vectors are enormous (50,257 dimensions for GPT-2) and every word is perpendicular to every other, so the cosine similarity of every pair is 0.
+
+An **embedding** replaces it with a short, dense vector. In PyTorch, `nn.Embedding(vocab_size, d)` is a **lookup table**: a vocab × d matrix, and the token with ID 3 takes row 3.
+
+```python
+emb = torch.nn.Embedding(5, 3)
+one_hot = torch.nn.functional.one_hot(torch.tensor([3]), 5).float()
+print(torch.allclose(emb(torch.tensor([3])), one_hot @ emb.weight))   # True
+```
+
+That lookup is identical to **one-hot times the weight matrix** (Module 1). The only difference is efficiency: fetching one row is much faster than multiplying by a vector that is almost entirely zeros.
+
+### Where does the meaning come from?
+
+At first, the embedding table is random. During training, gradients push tokens that appear in similar contexts in similar directions. “Coffee” and “tea” often appear after “drink”, so their vectors drift toward each other.
+
+<Analogi title="Analogy of a city map">Imagine placing every word on a city map. At first they are scattered randomly. Each time two words appear in similar contexts, both are moved a little closer together. After millions of sentences, “neighborhoods” form: food in one area, places in another. Even directions can carry meaning. A famous example from word2vec: the vector “king” − “man” + “woman” lands close to “queen”.</Analogi>
+
+This lab does it for real: every word in the mini-project corpus starts from a random vector, then is trained with the word2vec method (skip-gram with negative sampling) right in your browser. The words are Indonesian; the category colors tell you what each word is.
+
+<EmbeddingLab />
+
+### Embeddings are everywhere
+
+- **LLM input:** every token is turned into an embedding before entering the first Transformer block
+- **Semantic search and RAG (Module 6):** whole sentences or documents are turned into one vector, then the most similar ones are found with cosine similarity
+- **Recommendations:** users and products are placed in the same space
+
+<Latihan>
+
+1. A model has a vocabulary of 32,000 tokens and an embedding dimension of 4,096. How many parameters does its embedding table have? <Cek ans={131072000} tol={0.5} unit="parameters" />
+2. Why can't one-hot capture that “coffee” and “tea” are similar?
+
+<Jawaban>
+
+1. 32,000 × 4,096 = **131,072,000** parameters, about 131 million just for the embedding table.
+2. Each one-hot vector has a single 1 in a different position, so the dot product and cosine similarity between two different words is always 0. Every word is equally far from every other, and there is no room to store similarity.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.embed} />
+
+</Section>
+
+<Section id="attention" kicker="Part 3" title="Attention: the heart of the Transformer" short="Attention">
+
+<Intinya>Attention lets each token “look up” information from other relevant tokens. Each token poses a question (query), matches it against the labels of all tokens (keys), and takes a blend of their contents (values) weighted by how well they match.</Intinya>
+
+<Analogi title="Analogy of finding books in a library">The **query (Q)** is your question, for example “I need a book about cooking fish”. The **key (K)** is the label on the spine of each book. The **value (V)** is the book's contents. You compare your question with every label (dot product), then read several books: the best matches carefully, the weaker matches only briefly (softmax). The result is a summary of what you read (a weighted average of the values).</Analogi>
+
+In the sentence “the cat is hungry because it has not eaten”, the token “hungry” needs to know **who** is hungry. Its query roughly asks “which noun am I describing?”, and the key of “cat” answers best.
+
+### The formula
+
+$$
+\text{Attention}(Q, K, V) = \text{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}\right) V
+$$
+
+Q, K, and V come from the same token embeddings, multiplied by three different learned weight matrices: $Q = XW_Q$, $K = XW_K$, $V = XW_V$.
+
+### Worked example
+
+Three tokens: “cat”, “is”, “hungry”. We compute the output for the token “hungry” only, with dimension $d_k = 2$.
+
+| Token | Key (K) | Value (V) |
+| --- | --- | --- |
+| cat | [2, 0] | [1, 0] |
+| is | [0, 1] | [0, 1] |
+| hungry | [1, 1] | [0.5, 0.5] |
+
+The query of “hungry” = [1, 0].
+
+1. **Scores** (query · key): cat = 1×2 + 0×0 = **2**, is = 1×0 + 0×1 = **0**, hungry = 1×1 + 0×1 = **1**
+2. **Scale** by √2 ≈ 1.414: [1.414, 0, 0.707]
+3. **Softmax** into weights: [**0.576**, **0.140**, **0.284**]. Almost 58% of the attention goes to “cat”.
+4. **Output** = 0.576 × [1, 0] + 0.140 × [0, 1] + 0.284 × [0.5, 0.5] = **[0.718, 0.282]**
+
+The new representation of “hungry” is now dominated by information from “cat”. After attention, a token no longer stands alone; it “knows” its context.
+
+<AttentionCalcLab />
+
+### Why divide by √d_k?
+
+The dot product of two random d-dimensional vectors has a standard deviation of about √d. Results from an experiment with 10,000 pairs of random vectors:
+
+| Dimension d | Std of dot product | Std after dividing by √d |
+| --- | --- | --- |
+| 4 | 1.99 | 1.00 |
+| 64 | 8.01 | 1.00 |
+| 512 | 22.49 | 0.99 |
+
+Without the division, the scores for d = 512 are huge, so softmax saturates: one token gets almost all the weight and the rest ≈ 0. The gradient of a saturated softmax is almost zero (remember sigmoid in Module 4). Dividing by √d keeps the weight spread over several tokens, and gradients can flow.
+
+<ScaleLab />
+
+### Causal mask: no peeking at the future
+
+GPT models are trained to predict the next token. If token 5 could see token 6, the task would be too easy, like an exam with the answer key next to each question. The fix: scores for later tokens are replaced with −∞ before softmax, so their weights become 0. The result is a lower-triangular attention matrix, as you will see in the lab in Part 4.
+
+<CodeRunner title="attention_numpy.py" code={String.raw`
+import numpy as np
+
+def softmax(x, axis=-1):
+    e = np.exp(x - x.max(axis=axis, keepdims=True))
+    return e / e.sum(axis=axis, keepdims=True)
+
+# ---------- 1. worked example: "cat is hungry" ----------
+K = np.array([[2, 0], [0, 1], [1, 1]], dtype=float)
+V = np.array([[1, 0], [0, 1], [0.5, 0.5]])
+q = np.array([1.0, 0.0])                              # query of "hungry"
+scores = K @ q / np.sqrt(2)
+weights = softmax(scores)
+print("weights:", weights.round(3))                  # [0.576 0.14  0.284]
+print("output :", (weights @ V).round(3))            # [0.718 0.282]
+
+# ---------- 2. why divide by sqrt(d) ----------
+rng = np.random.default_rng(0)
+for d in (4, 64, 512):
+    a, b = rng.normal(size=(10_000, d)), rng.normal(size=(10_000, d))
+    dot = (a * b).sum(1)
+    print(f"d={d:4d} | std dot product {dot.std():6.2f} | after dividing by sqrt(d) {(dot / np.sqrt(d)).std():.2f}")
+
+d = 512
+q, keys = rng.normal(size=(2000, 1, d)), rng.normal(size=(2000, 8, d))   # 2,000 trials, 8 tokens
+scores = (keys * q).sum(-1)
+print("mean largest weight without scaling :", softmax(scores).max(-1).mean().round(3))
+print("mean largest weight with scaling    :", softmax(scores / np.sqrt(d)).max(-1).mean().round(3))
+
+# ---------- 3. full self-attention with a causal mask ----------
+T, dm = 5, 8
+X = rng.normal(size=(T, dm))                         # 5 tokens, 8-dimensional embeddings
+Wq, Wk, Wv = (rng.normal(size=(dm, dm)) / np.sqrt(dm) for _ in range(3))
+Q, K, V = X @ Wq, X @ Wk, X @ Wv
+S = Q @ K.T / np.sqrt(dm)
+mask = np.tril(np.ones((T, T)))                      # 1 = may be seen
+S = np.where(mask == 1, S, -np.inf)                  # future = -inf
+A = softmax(S)
+print("attention matrix (lower triangular):")
+print(A.round(2))
+print("output:", (A @ V).shape)
+`} />
+
+### The cost of attention: O(n²)
+
+Every token is compared with every other token, so the score matrix is n × n. As discussed in Module 2, doubling the context length makes attention's computation go up 4 times.
+
+<Latihan>
+
+1. Redo the worked example, but with the query of “hungry” = [0, 1]. Which token gets the most attention? Check with the “Exercise 1 query” button in the lab.
+2. Why do Q and K need two different matrices instead of using the embeddings as they are?
+3. What happens to the attention weights if all the scores are equal?
+
+<Jawaban>
+
+1. Scores = [0, 1, 1], divided by √2 becomes [0, 0.707, 0.707]. Softmax ≈ [0.197, 0.401, 0.401]. Attention is now split evenly between “is” and “hungry”, and “cat” gets the least. A different query produces a different attention pattern.
+2. The roles of “asking” and “being searched for” are different. $W_Q$ and $W_K$ let the model learn particular kinds of relationships, for example “adjectives look for nouns”. Using raw embeddings, each token would attend most to itself or to identical tokens.
+3. Softmax of equal scores gives uniform weights (1/n for each token), so the output is a plain average of all the values.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.attn} />
+
+</Section>
+
+<Section id="multi-head" kicker="Part 4" title="Multi-head attention and position information" short="Multi-head & position">
+
+<Intinya>A single attention can only look for one kind of relationship at a time. Multi-head attention runs several attentions in parallel, each learning a different pattern. Because attention itself ignores order, position information has to be added explicitly.</Intinya>
+
+### Many heads, many perspectives
+
+<Analogi title="Analogy of a team of analysts">One sentence is analyzed by several experts at once. A grammar expert finds the subject of each verb, a reference expert finds what “it” or “that” refers to, and a local expert only looks at nearby words. Their analyses are then combined.</Analogi>
+
+Technically, the model dimension d is split across h heads. With d = 768 and 12 heads, each head works on 64 dimensions. Each head computes its own attention, then the results are concatenated back into 768 dimensions and passed through one linear layer. The total computation is about the same as one big attention, but the capability is much richer.
+
+### Proof: the heads in the mini-GPT really specialize
+
+This lab runs the character-level mini-GPT from the mini-project right in your browser. For the Indonesian text “Ani minum teh manis” (Ani drinks sweet tea):
+
+- **Layer 1, head 3** almost always looks at **the character just before**, on average 86% of its attention. This head learned on its own that the previous letter is very useful for predicting the next one.
+- **Layer 3, head 1** looks a lot at **spaces**, the boundaries between words. This helps the model know which word it is writing, for example that “minum” (drink) is usually followed by the name of a drink.
+
+Nobody programmed these patterns. They all emerged from training with gradient descent. Type another sentence and check whether the patterns hold.
+
+<AttentionMapLab />
+
+### Attention is blind to order
+
+Try shuffling the order of the input tokens. The attention output gets shuffled in **exactly the same way**, but its values do not change at all:
+
+```python
+attn = torch.nn.MultiheadAttention(8, 2, batch_first=True)
+x = torch.randn(1, 4, 8); perm = torch.tensor([2, 0, 3, 1])
+y1, _ = attn(x, x, x)
+y2, _ = attn(x[:, perm], x[:, perm], x[:, perm])
+print(torch.allclose(y1[:, perm], y2, atol=1e-6))   # True
+```
+
+To pure attention, “dog bites man” and “man bites dog” contain the same information. Yet their meanings are very different. That is why position has to be injected.
+
+### Three ways to provide position information
+
+| Approach | Idea | Used in |
+| --- | --- | --- |
+| Learned positional embeddings | A second embedding table for positions 0, 1, 2, …, added to the token embeddings | GPT-2, BERT, the mini-GPT in this module |
+| Sinusoidal | Positions encoded with sine and cosine waves of various frequencies, with no parameters | The original Transformer paper (2017) |
+| RoPE (rotary) | Q and K vectors are rotated by an angle that depends on position, so their dot product is sensitive to **relative distance** | Many modern LLMs, such as the LLaMA family |
+
+Analogy: the token embedding is “who you are”, the positional embedding is “your seat number”. The two are added, so every token carries both its identity and its location.
+
+<Latihan>
+
+1. A model with d = 1,024 uses 16 heads. What is the dimension of each head? <Cek ans={64} tol={0.5} unit="dimensions" />
+2. Why do learned positional embeddings make it hard for a model to handle text longer than it saw in training?
+
+<Jawaban>
+
+1. 1,024 / 16 = **64** dimensions per head.
+2. The positional embedding table only has rows for positions 0 up to the maximum length used in training. Positions beyond that have no vector at all (or one that was never trained). Relative methods like RoPE are easier to extend to longer contexts.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.mha} />
+
+</Section>
+
+<Section id="blok" kicker="Part 5" title="The complete Transformer block" short="Transformer block">
+
+<Intinya>A Transformer block has two sub-layers: attention (tokens exchange information) and feed-forward (each token processes its own information). Both are wrapped in LayerNorm and a residual connection. A large model is just a stack of identical blocks, for example 12 blocks for small GPT-2.</Intinya>
+
+### The flow of one block (GPT style, pre-LayerNorm)
+
+$$
+\mathbf{x} \leftarrow \mathbf{x} + \text{MultiHeadAttention}(\text{LayerNorm}(\mathbf{x}))
+$$
+
+$$
+\mathbf{x} \leftarrow \mathbf{x} + \text{FFN}(\text{LayerNorm}(\mathbf{x}))
+$$
+
+<Analogi title="Analogy of a working meeting">In the **attention** session, each participant listens to the others and notes what is relevant. In the **feed-forward** session, each participant goes back to their own desk and works through their notes. The residual connection ensures old notes are never thrown away, only added to.</Analogi>
+
+### The feed-forward network (FFN)
+
+The FFN is the two-layer MLP from Module 4, applied to each token separately: the dimension is expanded 4 times (768 → 3,072), passed through GELU, then shrunk back (3,072 → 768). Many studies suggest that much of a model's “factual knowledge” is stored in these FFN weights.
+
+### Why LayerNorm and residuals?
+
+Exactly the reasons from Module 4: LayerNorm keeps the signal scale stable within each sample without depending on batch size, and residual connections give gradients a highway, so stacks of dozens of blocks can still be trained. The **pre-LayerNorm** version (normalizing before each sub-layer) is more stable for deep models than the original version that normalized afterward.
+
+### Counting the parameters of small GPT-2
+
+For dimension d, one block has:
+
+| Component | Parameters |
+| --- | --- |
+| Q, K, V (three d × d matrices + biases) | 3d² + 3d |
+| Attention output projection | d² + d |
+| FFN: d → 4d | 4d² + 4d |
+| FFN: 4d → d | 4d² + d |
+| Two LayerNorms (scale + shift) | 4d |
+| **Total per block** | **12d² + 13d** |
+
+With d = 768, 12 blocks, a vocabulary of 50,257, and a context of 1,024:
+
+- 12 blocks × (12 × 768² + 13 × 768) = 12 × 7,087,872 = **85,054,464**
+- Token embeddings: 50,257 × 768 = **38,597,376**
+- Position embeddings: 1,024 × 768 = **786,432**
+- Final LayerNorm: 2 × 768 = **1,536**
+- **Total: 124,439,808 parameters**, the “124M” of small GPT-2
+
+The output layer that turns vectors into logits reuses the token embedding matrix (*weight tying*), so it adds no parameters. Notice too that almost a third of small GPT-2's parameters sit in the embedding table alone.
+
+<BlockParamLab />
+
+<CodeRunner title="count_parameters.py" code={String.raw`
+def gpt_parameters(d, n_blocks, vocab, context, weight_tying=True):
+    per_block = 12 * d * d + 13 * d                  # QKV + projection + FFN (4x) + 2 LayerNorms
+    blocks = n_blocks * per_block
+    embedding = vocab * d + context * d              # token + position
+    output = 2 * d + (0 if weight_tying else vocab * d + vocab)   # final LayerNorm (+ linear if not tied)
+    return blocks, embedding, output, blocks + embedding + output
+
+for name, args in {
+    "mini-GPT (this module)": (96, 3, 35, 64, False),
+    "GPT-2 small": (768, 12, 50257, 1024, True),
+    "GPT-2 medium": (1024, 24, 50257, 1024, True),
+    "GPT-2 XL": (1600, 48, 50257, 1024, True),
+}.items():
+    blocks, emb, out, total = gpt_parameters(*args)
+    print(f"{name:22s} total {total:>13,} | blocks {blocks:>13,} | embedding {emb:>11,} ({emb / total:.0%})")
+`} />
+
+<Latihan>
+
+1. Roughly how many parameters per block are there with d = 4,096 (in millions)? <Cek ans={201} tol={2} unit="million" />
+2. Why is the FFN applied per token, while attention involves all tokens?
+3. What happens if the residual connections are removed from a 48-block model?
+
+<Jawaban>
+
+1. 12 × 4,096² ≈ 12 × 16.8 million ≈ **201 million** parameters per block (the 13d term is tiny by comparison). A model with 32 such blocks already has about 6.4 billion parameters, before counting embeddings.
+2. The division of labor is clear: attention gathers information across tokens, the FFN processes what has been gathered. Processing per token also makes the FFN very easy to parallelize.
+3. Gradients must pass through 48 × 2 sub-layers in sequence with no shortcut, so they are very prone to vanishing or exploding. The model would be very hard, even impossible, to train.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.block} />
+
+</Section>
+
+<Section id="pretraining" kicker="Part 6" title="Pretraining and the three Transformer families" short="Pretraining">
+
+<Intinya>LLMs learn from raw text with a very simple task: predict the next token. That task forces the model to learn grammar, facts, and patterns of reasoning. Three families of models with different uses grow out of the same architecture.</Intinya>
+
+### Next-token prediction: self-supervised learning
+
+No human-made labels are needed. The text is its own label: the input is the text, and the target is **the same text shifted by one position**.
+
+| Position | 1 | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- |
+| Input | I | drink | sweet | tea |
+| Target | drink | sweet | tea | . |
+
+In one sentence, the model gets many practice questions at once, one at each position. The loss is the cross-entropy from Modules 1 and 4, averaged over all positions. That is the line `y = src[i + 1 : i + BLOCK + 1]` in the mini-GPT code.
+
+<Analogi title="Analogy of a word-guessing game">To keep predicting the next word correctly across billions of pages, the model is “forced” to understand grammar, remember facts (“The capital of Indonesia is …”), and imitate patterns of reasoning.</Analogi>
+
+### Perplexity: how “confused” the model is
+
+$$
+\text{Perplexity} = e^{\text{loss}}
+$$
+
+Perplexity can be read as “how many choices the model is hesitating between”. The mini-GPT in this module starts at a loss of 3.69 (perplexity ≈ 40, slightly worse than guessing randomly among 35 characters), then falls to a validation loss of 0.272 (perplexity ≈ **1.31**). The model is almost always sure which character comes next, because its corpus is highly structured.
+
+See for yourself in this lab: every column is one practice question, and the mini-GPT answers it. Sentences whose pattern is in the corpus get a low loss; unfamiliar ones get a high loss. Since the corpus is Indonesian, an English sentence will look very unfamiliar to it.
+
+<NextTokenLab />
+
+### The three Transformer families
+
+| Family | Examples | Training | Attention | Best at |
+| --- | --- | --- | --- | --- |
+| Encoder-only | BERT | Predicting hidden words (*masked LM*) | Bidirectional: sees left and right | Text classification, NER, embeddings for search |
+| Decoder-only | GPT, Claude, LLaMA | Predicting the next token | One direction (causal mask) | Generating text, chatbots, code |
+| Encoder-decoder | T5, translation models | Turning one sequence into another | Bidirectional encoder, causal decoder + cross-attention to the encoder | Translation, summarization |
+
+Almost every general-purpose LLM today uses the decoder-only architecture.
+
+### After pretraining
+
+A pretrained model is good at continuing text, but not necessarily good at following instructions. Usually there are further stages: **instruction tuning** (training on pairs of instructions and good answers), then **alignment with human preferences** such as RLHF. Both are covered in Module 8.
+
+### The KV cache: the secret to fast generation
+
+When generating text, the model adds one token per step. The keys and values of earlier tokens do not change, so there is no need to recompute them. They are stored in the **KV cache**, so each step only computes Q, K, and V for the new token. The price is memory: the KV cache grows with the context length, which is one reason long contexts are expensive at inference time.
+
+<Latihan>
+
+1. An LLM's validation loss is 2.0. What is its perplexity, and what does it mean? <Cek ans={7.39} tol={0.05} />
+2. You want to build a sentiment classifier for product reviews with limited labeled data. Which Transformer family is the best starting point?
+3. Why can't a BERT model be used directly to write long text like GPT?
+
+<Jawaban>
+
+1. e² ≈ **7.4**. On average, the model hesitates as if choosing randomly among about 7 equally likely tokens.
+2. Encoder-only like BERT, or an embedding model. Its representation sees context in both directions, which suits understanding a whole review, and you only need to add one classification layer and fine-tune.
+3. BERT is trained with bidirectional attention to predict hidden words in the middle, not to predict the next token from left to right. It has no natural mechanism for generating text one token at a time.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.pretrain} />
+
+</Section>
+
+<Section id="decoding" kicker="Part 7" title="Decoding: from probabilities to text" short="Decoding">
+
+<Intinya>At each step, the model only produces a probability distribution over the next token. The decoding strategy decides how to pick a token from that distribution. Temperature, top-k, and top-p balance safe answers against creative ones.</Intinya>
+
+### Example: the next word after “I drink …”
+
+Suppose the model gives logits for five candidates: “tea” 3.0, “coffee” 2.5, “water” 2.0, “juice” 1.0, and “rocks” −1.0. After softmax, the probabilities are 0.47, 0.29, 0.17, 0.06, and 0.01.
+
+### Greedy: always take the highest
+
+Pick “tea”, then repeat for the next token. Simple and deterministic, but long generated text tends to be flat and easily gets stuck repeating the same phrase.
+
+### Temperature: controlling how sharp the distribution is
+
+The logits are divided by the temperature T before softmax.
+
+- **T less than 1** sharpens: “tea” rises from 0.47 to 0.66. More consistent, good for data extraction or factual answers.
+- **T greater than 1** flattens: “rocks” rises from 0.01 to 0.03. More varied, but the chance of odd choices rises too.
+- **T approaching 0** is equivalent to greedy.
+
+### Top-k and top-p: trimming the weird tail
+
+- **Top-k:** only the top k tokens may be chosen, then their probabilities are renormalized. With k = 3, the candidates are only “tea”, “coffee”, and “water”, with new probabilities 0.51, 0.31, and 0.19. “Rocks” cannot be picked.
+- **Top-p (nucleus):** take the top tokens until their total probability reaches p. With p = 0.9: tea (0.47) → + coffee (0.76) → + water (0.93), and the 0.9 limit is passed, so the candidates are tea, coffee, and water. The advantage: the number of candidates adapts, more when the model is unsure, fewer when it is confident.
+
+<DecodingLab />
+
+<CodeRunner title="decoding.py" code={String.raw`
+import numpy as np
+
+words = np.array(["tea", "coffee", "water", "juice", "rocks"])
+logits = np.array([3.0, 2.5, 2.0, 1.0, -1.0])
+
+def softmax(x):
+    e = np.exp(x - x.max())
+    return e / e.sum()
+
+def distribution(logits, temperature=1.0, top_k=None, top_p=None):
+    p = softmax(logits / temperature)
+    order = np.argsort(-p)
+    keep = np.ones_like(p, dtype=bool)
+    if top_k is not None:
+        keep[order[top_k:]] = False
+    if top_p is not None:
+        cumulative = np.cumsum(p[order])
+        cutoff = np.searchsorted(cumulative, top_p) + 1    # take until the total reaches p
+        keep[order[cutoff:]] = False
+    p = np.where(keep, p, 0)
+    return p / p.sum()
+
+for title, kw in [("T = 1", {}), ("T = 0.5", {"temperature": 0.5}), ("T = 1.5", {"temperature": 1.5}),
+                  ("top-k = 3", {"top_k": 3}), ("top-p = 0.9", {"top_p": 0.9})]:
+    p = distribution(logits, **kw)
+    print(f"{title:12s}", "  ".join(f"{k} {v:.2f}" for k, v in zip(words, p)))
+
+rng = np.random.default_rng(0)
+samples = rng.choice(words, size=1000, p=distribution(logits, temperature=1.5))
+print("1,000 samples with T = 1.5:", {str(k): int((samples == k).sum()) for k in words})
+`} />
+
+### This is where hallucination begins
+
+The model picks tokens that are **statistically plausible**, not ones that are **factually true**. The mini-GPT in the mini-project produced the sentence “Budi makan sore.” (“Budi eats afternoon.”). It looks like Indonesian and every character has a reasonable probability, but that pattern never appeared in the training data: after “makan” (eat) should come the name of a food. Large LLMs do the same thing at a far more convincing scale, for example inventing paper titles that sound real. Ways to reduce hallucination, such as RAG, are covered in Module 6.
+
+### Practical recommendations
+
+| Task | Typical settings |
+| --- | --- |
+| Data extraction, classification, JSON output | Temperature 0 or very low |
+| Factual Q&A, code | Low temperature (0–0.3) |
+| General chatbot | Medium temperature (0.5–0.8) with top-p 0.9–0.95 |
+| Brainstorming, creative writing | Higher temperature (0.8–1.0) |
+
+<Latihan>
+
+1. With the logits above and top-k = 2, what is the final probability of “tea”? <Cek ans={0.62} tol={0.01} />
+2. Why is top-p more flexible than top-k?
+3. Your system extracts invoice numbers from emails into JSON. Which decoding settings do you choose, and why?
+
+<Jawaban>
+
+1. 0.470 / (0.470 + 0.285) ≈ **0.62** for “tea” and 0.285 / 0.755 ≈ **0.38** for “coffee”.
+2. Top-k always keeps k candidates, but sometimes the model is very sure (1–2 candidates would do) and sometimes very unsure (more would be better). Top-p adapts the number of candidates to the shape of the distribution.
+3. Temperature 0 (greedy). The task has one correct answer and needs a consistent format. Random variation only adds the risk of mistyped numbers or broken JSON.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.decode} />
+
+</Section>
+
+<Section id="proyek" kicker="Mini-project" title="A mini-GPT from scratch" short="Mini-project">
+
+<Intinya>You will build a complete character-level GPT, from the tokenizer, embeddings, causal multi-head attention, and Transformer blocks to training and text generation, then train it on a corpus of simple sentences. Every component in this module appears in about 150 lines of code.</Intinya>
+
+### Plan
+
+1. Build a corpus: 3,000 simple sentences from sentence templates (about 144 thousand characters). The templates are in Indonesian; you can rewrite them in any language and everything else stays the same
+2. A character-level tokenizer: 35 unique characters become IDs 0–34
+3. Model: token + position embeddings → 3 Transformer blocks (4 heads, d = 96) → LayerNorm → linear
+4. Train for 1,500 steps with AdamW, then compare the text before and after training
+
+This code needs PyTorch, so run it on your own computer (`pip install torch`). Training takes about 70 seconds on a CPU.
+
+### Code: `make_corpus.py`
+
+```python
+"""Build a corpus of simple Indonesian sentences from sentence templates."""
+import random
+
+random.seed(42)
+subjects = ["Ani", "Budi", "Citra", "Dimas", "ibu", "ayah", "adik", "kakak", "guru itu", "petani itu",
+            "nelayan itu", "dokter itu", "mahasiswa itu", "anak kecil itu", "pedagang itu"]
+verbs = {   # verb -> possible objects (eat, drink, read, write, buy, cook)
+    "makan": ["nasi goreng", "sate ayam", "bakso", "pisang goreng", "roti bakar", "soto ayam"],
+    "minum": ["teh manis", "kopi hitam", "air putih", "jus jeruk", "es kelapa"],
+    "membaca": ["buku cerita", "koran pagi", "novel lama", "majalah sains", "surat dari nenek"],
+    "menulis": ["surat panjang", "puisi pendek", "laporan harian", "catatan kuliah", "cerita lucu"],
+    "membeli": ["sayur segar", "ikan laut", "beras baru", "buah mangga", "sepatu hitam"],
+    "memasak": ["sayur asem", "rendang", "nasi uduk", "sop buntut", "tempe goreng"],
+}
+places = ["di rumah", "di pasar", "di sekolah", "di kantor", "di warung", "di taman", "di dapur", "di perpustakaan"]
+times = ["pagi ini", "kemarin sore", "setiap hari", "pada malam hari", "minggu lalu", "sebelum tidur", "saat hujan"]
+feelings = ["senang", "lelah", "lapar", "gembira", "sedih", "bersemangat"]
+reasons = ["karena hari ini libur", "karena cuaca cerah", "karena pekerjaannya selesai", "karena bertemu teman lama",
+           "karena hujan turun deras", "karena ujiannya sulit"]
+
+def sentence():
+    s = random.choice(subjects)
+    v = random.choice(list(verbs))
+    o = random.choice(verbs[v])
+    pattern = random.random()
+    if pattern < 0.4:      # "<subject> <verb> <object> <place> <time>."
+        text = f"{s} {v} {o} {random.choice(places)} {random.choice(times)}."
+    elif pattern < 0.7:    # "<subject> feels <feeling> because <reason>."
+        text = f"{s} merasa {random.choice(feelings)} {random.choice(reasons)}."
+    else:                  # "<subject> likes to <verb> <object> <place>."
+        text = f"{s} suka {v} {o} {random.choice(places)}."
+    return text[0].upper() + text[1:]
+
+with open("korpus.txt", "w") as f:
+    for _ in range(3000):
+        f.write(sentence() + "\n")
+print(open("korpus.txt").read()[:400])
+print(len(open("korpus.txt").read()), "characters")
+```
+
+### Code: `mini_gpt.py`
+
+```python
+"""Character-level mini-GPT: tokenizer, embeddings, attention, Transformer blocks, training, and generation."""
+import math
+import time
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+torch.manual_seed(0)
+
+# ---------------- 1. data & character tokenizer ----------------
+text = open("korpus.txt", encoding="utf-8").read()
+vocab = sorted(set(text))
+stoi = {c: i for i, c in enumerate(vocab)}
+itos = {i: c for c, i in stoi.items()}
+encode = lambda s: [stoi[c] for c in s]
+decode = lambda ids: "".join(itos[i] for i in ids)
+
+data = torch.tensor(encode(text))
+n = int(0.9 * len(data))
+train_data, val_data = data[:n], data[n:]
+
+# ---------------- 2. hyperparameters ----------------
+BLOCK = 64        # context length (how many characters can be "seen")
+D = 96            # embedding dimension
+HEADS = 4
+LAYERS = 3
+BATCH = 32
+STEPS = 1500
+LR = 3e-3
+
+
+def get_batch(split: str):
+    src = train_data if split == "train" else val_data
+    ix = torch.randint(len(src) - BLOCK - 1, (BATCH,))
+    x = torch.stack([src[i:i + BLOCK] for i in ix])
+    y = torch.stack([src[i + 1:i + BLOCK + 1] for i in ix])   # target = input shifted by 1
+    return x, y
+
+
+# ---------------- 3. model ----------------
+class CausalSelfAttention(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.qkv = nn.Linear(D, 3 * D)          # Q, K, V in one go
+        self.proj = nn.Linear(D, D)
+        mask = torch.tril(torch.ones(BLOCK, BLOCK)).view(1, 1, BLOCK, BLOCK)
+        self.register_buffer("mask", mask)      # 1 = may be seen, 0 = future
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        B, T, C = x.shape
+        q, k, v = self.qkv(x).split(D, dim=2)
+        # split into heads: (B, HEADS, T, D/HEADS)
+        q, k, v = (t.view(B, T, HEADS, C // HEADS).transpose(1, 2) for t in (q, k, v))
+        scores = q @ k.transpose(-2, -1) / math.sqrt(C // HEADS)     # (B, HEADS, T, T)
+        scores = scores.masked_fill(self.mask[:, :, :T, :T] == 0, float("-inf"))
+        weights = F.softmax(scores, dim=-1)
+        out = (weights @ v).transpose(1, 2).contiguous().view(B, T, C)  # merge the heads
+        return self.proj(out)
+
+
+class Block(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.ln1, self.ln2 = nn.LayerNorm(D), nn.LayerNorm(D)
+        self.attn = CausalSelfAttention()
+        self.ffn = nn.Sequential(nn.Linear(D, 4 * D), nn.GELU(), nn.Linear(4 * D, D), nn.Dropout(0.1))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = x + self.attn(self.ln1(x))          # residual + attention (tokens "talk" to each other)
+        x = x + self.ffn(self.ln2(x))           # residual + FFN (each token "thinks" on its own)
+        return x
+
+
+class MiniGPT(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tok_emb = nn.Embedding(len(vocab), D)
+        self.pos_emb = nn.Embedding(BLOCK, D)
+        self.blocks = nn.Sequential(*[Block() for _ in range(LAYERS)])
+        self.ln_f = nn.LayerNorm(D)
+        self.head = nn.Linear(D, len(vocab))
+
+    def forward(self, idx: torch.Tensor, targets: torch.Tensor | None = None):
+        B, T = idx.shape
+        pos = torch.arange(T)
+        x = self.tok_emb(idx) + self.pos_emb(pos)          # token meaning + its position
+        x = self.ln_f(self.blocks(x))
+        logits = self.head(x)                              # (B, T, vocab)
+        loss = None
+        if targets is not None:
+            loss = F.cross_entropy(logits.view(-1, logits.size(-1)), targets.view(-1))
+        return logits, loss
+
+    @torch.no_grad()
+    def generate(self, idx: torch.Tensor, n_new: int, temperature: float = 1.0, top_k: int | None = None):
+        for _ in range(n_new):
+            logits, _ = self(idx[:, -BLOCK:])
+            logits = logits[:, -1, :] / temperature        # last position only
+            if top_k is not None:
+                cutoff = torch.topk(logits, top_k).values[:, [-1]]
+                logits[logits < cutoff] = float("-inf")
+            probs = F.softmax(logits, dim=-1)
+            idx = torch.cat([idx, torch.multinomial(probs, 1)], dim=1)
+        return idx
+
+
+@torch.no_grad()
+def estimate_loss(model: nn.Module) -> dict:
+    model.eval()
+    result = {}
+    for split in ("train", "val"):
+        result[split] = torch.stack([model(*get_batch(split))[1] for _ in range(50)]).mean().item()
+    model.train()
+    return result
+
+
+# ---------------- 4. training ----------------
+if __name__ == "__main__":
+    model = MiniGPT()
+    print(f"vocab {len(vocab)} characters | {sum(p.numel() for p in model.parameters()):,} parameters")
+    print(f"random loss should be ln({len(vocab)}) = {math.log(len(vocab)):.3f}")
+
+    start = torch.tensor([encode("Ibu ")])
+    print("\nBefore training:", repr(decode(model.generate(start, 60)[0].tolist())))
+
+    opt = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=0.01)
+    t0 = time.perf_counter()
+    for step in range(STEPS + 1):
+        if step % 300 == 0:
+            l = estimate_loss(model)
+            print(f"step {step:4d} | train loss {l['train']:.3f} | val loss {l['val']:.3f}")
+        xb, yb = get_batch("train")
+        _, loss = model(xb, yb)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    print(f"training time: {time.perf_counter() - t0:.0f} s")
+    torch.save(model.state_dict(), "mini_gpt.pt")
+
+    torch.manual_seed(1)
+    print("\nAfter training (temperature 0.8):")
+    out = model.generate(torch.tensor([encode("\n")]), 400, temperature=0.8)
+    print(decode(out[0].tolist()))
+```
+
+### Output
+
+```text
+vocab 35 characters | 348,611 parameters
+random loss should be ln(35) = 3.555
+
+Before training: 'Ibu .hvylw otjvaAmcscBNr.KwKK\nugouynjtiavKDwwMPiPk.ubcutCcCidPPM'
+step    0 | train loss 3.688 | val loss 3.691
+step  300 | train loss 0.312 | val loss 0.317
+step  600 | train loss 0.280 | val loss 0.280
+step  900 | train loss 0.269 | val loss 0.272
+step 1200 | train loss 0.265 | val loss 0.271
+step 1500 | train loss 0.268 | val loss 0.272
+training time: 70 s
+
+After training (temperature 0.8):
+
+Budi merasa lelah karena hujan turun deras.
+Dimas makan nasi goreng di pasar pada malam hari.
+Dimas suka membeli beras baru di rumah.
+Budi makan sore.
+Budi merasa lelah karena hari ini libur.
+Kakak memasak nasi uduk di sekolah pada malam hari.
+Ani suka minum teh manis di warung.
+Guru itu minum air putih di pasar pagi ini.
+Ayah suka membaca novel lama di perpustakaan.
+Ani makan nasi goreng di taman
+```
+
+In English, the first lines read: “Budi feels tired because it is raining hard.”, “Dimas eats fried rice at the market at night.”, “Dimas likes buying new rice at home.”, and then the odd one, “Budi eats afternoon.”
+
+### Try the trained model in your browser
+
+The `mini_gpt.pt` weights from the training above were exported and run in the browser with exactly the same forward pass (logit differences from PyTorch are below 0.00001). Change the temperature, start with a different word, or compare with a model whose weights are still random.
+
+<MiniGptLab />
+
+### How to read the results
+
+- **The initial loss matches theory.** A loss of 3.69 is close to ln(35) = 3.56, meaning the initial model guesses almost at random. This is the sanity check from Module 4.
+- **From random to sentences.** Before training, the output is random characters. After 70 seconds on a CPU, the model produces sentences with correct capitals, spaces, and periods, and sensible word pairs like “minum teh manis” (drink sweet tea) and “membaca novel lama” (read an old novel).
+- **No overfitting.** Training loss (0.268) and validation loss (0.272) are almost identical. The corpus comes from the same templates, so what the model learned is the pattern, not specific memorized sentences. The lab above shows that many generated sentences never appear in the corpus.
+- **A small hallucination.** “Budi makan sore.” (Budi eats afternoon.) never appears in the training data. The model strung together pieces that are each plausible into a sentence that is wrong, exactly the hallucination mechanism in large LLMs (Part 7).
+- **Its attention patterns can be inspected.** The lab in Part 4 uses the same model.
+
+<Latihan title="Challenges (pick at least two)">
+
+1. Change the temperature to 0.3 and 1.5. Compare the results and count how many sentences are “weird”.
+2. Replace the learned positional embedding with a sinusoidal one, then compare the validation loss.
+3. Replace the character tokenizer with your own BPE from Part 1, then see how it affects sequence length and text quality.
+4. Add a KV cache to the `generate` function and measure the speedup for 1,000 characters.
+5. Rewrite the templates in English (or train on other text, such as your own notes or stories) and observe what the model learns.
+
+Put it on GitHub. Being able to explain every line of a mini-GPT you built yourself is the best preparation for interview questions about Transformers and LLMs.
+
+</Latihan>
+
+</Section>
+
+<Section id="ringkasan" kicker="Wrap-up" title="Summary, common mistakes, and a self-check" short="Summary">
+
+<Intinya>Text is split into tokens, turned into embeddings, then processed by a stack of Transformer blocks. In each block, attention lets tokens exchange information and the FFN processes it, with LayerNorm and residuals keeping things stable. The model is trained to predict the next token, and a decoding strategy turns its probabilities into text.</Intinya>
+
+### One table to remember
+
+| Concept | In one sentence | Comes back in |
+| --- | --- | --- |
+| BPE tokenization | Merge the pair that appears most often | API costs and context limits (Module 6) |
+| Embedding | A lookup table of learned vectors | Vector search and RAG (Module 6) |
+| Attention | softmax(QKᵀ/√d)V: find what is relevant, take a blend of it | Every LLM |
+| √d scaling | Keeps softmax from saturating | Training stability |
+| Causal mask | Tokens may not see the future | GPT and generative models |
+| Multi-head | Many attention patterns at once | Model interpretability |
+| Positional encoding | Attention is blind to order, so position must be injected | RoPE and long contexts |
+| Transformer block | x + Attn(LN(x)), then x + FFN(LN(x)) | LLM architecture, LoRA (Module 8) |
+| Next-token prediction | Text becomes its own label | Pretraining and fine-tuning (Module 8) |
+| Temperature, top-k, top-p | Balancing safe against creative | Prompting and agents (Modules 6–7) |
+
+### Common mistakes
+
+- **Thinking an LLM reads letters or words.** The model reads tokens, and many oddities come from that.
+- **Forgetting the causal mask when building a generative model.** The loss falls very fast because the model “cheats” by looking ahead, then fails completely at generation time.
+- **Assuming attention understands order on its own.** Without positional encoding, word order is lost.
+- **Using a high temperature for factual tasks or JSON.** Results are inconsistent and the format breaks easily.
+- **Assuming fluent output must be correct.** Fluency comes from probability, not from fact-checking.
+
+### Self-check (interview-style questions)
+
+<Latihan title="Questions">
+
+1. Explain self-attention with an analogy, then write its formula.
+2. Why are attention scores divided by √d_k?
+3. What is the difference between BERT and GPT, and when do you use each?
+4. Why did the Transformer replace the RNN?
+5. What is the KV cache, and why does it matter at inference time?
+
+<Jawaban>
+
+1. Like finding books in a library: the query is your question, the key is the label on each book's spine, the value is its contents. Each token compares its query with every key, turns the scores into weights with softmax, then takes a weighted average of all the values. The formula is Attention(Q, K, V) = softmax(QKᵀ / √d_k) V.
+2. The dot product of d-dimensional vectors has a variance that grows in proportion to d. Without the division, scores become very large, softmax saturates (one token gets almost all the weight), and its gradient is nearly zero. Dividing by √d_k brings the score scale back to about 1.
+3. BERT is an encoder with bidirectional attention trained to predict hidden words, suited to understanding text: classification, NER, embeddings for search. GPT is a decoder with a causal mask trained to predict the next token, suited to generating text.
+4. RNNs process tokens one at a time, so they are hard to parallelize, and information from distant tokens fades. Transformers process all tokens at once and connect any two tokens directly through attention, so they train much faster on GPUs and capture long-range relationships better.
+5. During generation, the keys and values of earlier tokens do not change. The KV cache stores them so each step only computes for the new token. Without the cache, every step would reprocess the whole context. The price is memory that grows with context length and the number of users.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.akhir} />
+
+### Before moving on to Module 6
+
+<Checklist items={[
+  'I can run manual BPE for a few merge steps',
+  'I know that an embedding lookup equals one-hot times a matrix',
+  'I can compute attention for one query by hand',
+  'I can explain what √d, the causal mask, multi-head, and positional encoding are for',
+  'I can draw a Transformer block and count the 124 million parameters of small GPT-2',
+  'I know the difference between greedy, temperature, top-k, and top-p',
+  'My mini-GPT is trained and can generate sentences',
+]} />
+
+**Next, Module 6 — LLM Engineering & RAG:** prompt engineering, structured output, function calling, embeddings and vector search, a complete RAG pipeline, and how to evaluate LLM applications.
+
+</Section>

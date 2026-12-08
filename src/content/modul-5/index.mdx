@@ -1,0 +1,926 @@
+import { Section, Intinya, Analogi, Target, Latihan, Jawaban, Cek, Quiz, Checklist } from '../../components/mdx/Blocks'
+import { CodeRunner } from '../../components/mdx/Code'
+import { BpeLab, EmbeddingLab, AttentionCalcLab, ScaleLab, AttentionMapLab, BlockParamLab, NextTokenLab, DecodingLab, MiniGptLab } from '../../components/labs/modul5'
+import { QUIZ } from './quiz'
+
+<Section id="pengantar" kicker="Pengantar" title="Mesin di balik semua LLM" short="Pengantar">
+
+Semua LLM modern, dari GPT sampai Claude, dibangun di atas satu arsitektur: **Transformer**. Kabar baiknya, kamu sudah mengenal hampir semua bagiannya dari Modul 1–4: dot product, perkalian matriks, softmax, LayerNorm, residual connection, dan AdamW. Modul ini menyusun bagian-bagian itu menjadi mesin yang bisa memahami dan menghasilkan teks.
+
+| Pertanyaan | Dibahas di |
+| --- | --- |
+| Bagaimana teks diubah menjadi angka? | Bagian 1 |
+| Bagaimana angka itu bisa membawa makna? | Bagian 2 |
+| Apa sebenarnya “attention”? | Bagian 3 |
+| Kenapa butuh banyak head dan informasi posisi? | Bagian 4 |
+| Seperti apa satu blok Transformer, dan dari mana 124 juta parameter GPT-2? | Bagian 5 |
+| Bagaimana model belajar dari teks mentah? | Bagian 6 |
+| Bagaimana model memilih kata berikutnya, dan kenapa bisa berhalusinasi? | Bagian 7 |
+
+### Cara memakai modul ini
+
+1. Satu bagian per sesi, sekitar 45 menit. Bagian 3 adalah inti modul, jadi luangkan waktu ekstra.
+2. Semua angka di teks hasil eksekusi sungguhan. Beberapa lab menjalankan **mini-GPT hasil mini-project langsung di browser**, memakai bobot yang sama dengan model PyTorch-nya (bobot dimuat sekali, sekitar 0,7 MB).
+3. Kode numpy bisa dijalankan di browser. Kode PyTorch ditampilkan bersama output aslinya.
+4. Kerjakan latihan sebelum membuka jawaban.
+
+<Target>**Target modul ini:** kamu bisa menghitung attention dengan tangan, menjelaskan setiap komponen blok Transformer beserta alasannya, dan melatih mini-GPT sendiri yang menghasilkan kalimat bahasa Indonesia.</Target>
+
+</Section>
+
+<Section id="tokenisasi" kicker="Bagian 1" title="Tokenisasi: memecah teks menjadi potongan" short="Tokenisasi">
+
+<Intinya>Model tidak membaca huruf atau kata, melainkan **token**, yaitu potongan teks yang masing-masing punya nomor ID. LLM modern memakai *subword tokenization* seperti BPE, yang berada di tengah antara karakter dan kata utuh.</Intinya>
+
+### Tiga pilihan cara memotong teks
+
+| Cara | Contoh untuk “makanan” | Kelebihan | Kekurangan |
+| --- | --- | --- | --- |
+| Per karakter | m · a · k · a · n · a · n | Vocabulary sangat kecil, tidak ada kata asing | Urutan sangat panjang, makna harus dirakit dari nol |
+| Per kata | makanan | Urutan pendek, setiap token bermakna | Vocabulary raksasa; kata baru atau salah ketik tidak dikenal |
+| **Subword** | makan · an | Seimbang: kata umum utuh, kata langka dipecah | Pemotongan kadang tidak intuitif |
+
+Bahasa Indonesia sangat cocok dengan subword karena imbuhannya. “makan”, “makanan”, “dimakan”, dan “pemakan” berbagi potongan “makan”, sehingga model bisa memanfaatkan apa yang ia pelajari dari satu kata untuk kata-kata lainnya.
+
+### BPE: menggabungkan pasangan yang paling sering muncul
+
+Byte Pair Encoding (BPE) dimulai dari karakter, lalu berulang kali menggabungkan **pasangan token yang paling sering muncul berdampingan**. Contoh pada korpus kecil “makan makanan dimakan pemakan makan minum minuman diminum” (tanda `_` menandai akhir kata):
+
+| Langkah | Pasangan yang digabung | Muncul | Total token |
+| --- | --- | --- | --- |
+| Awal | (semua karakter) | | 58 |
+| 1 | a + n → **an** | 7 kali | 51 |
+| 2 | an + _ → **an_** | 6 kali | 45 |
+| 3 | m + a → **ma** | 5 kali | 40 |
+| 4 | ma + k → **mak** | 5 kali | 35 |
+| 5 | mak + an_ → **makan_** | 4 kali | 31 |
+| 6 | m + i → **mi** | 3 kali | 28 |
+
+Setelah 6 langkah, “dimakan” menjadi `d · i · makan_`, dan “pemakan” menjadi `p · e · makan_`. BPE menemukan sendiri bahwa “makan” adalah unit penting, tanpa diberi tahu aturan tata bahasa. Tokenizer sungguhan melakukan puluhan ribu langkah merge seperti ini. GPT-2, misalnya, punya vocabulary 50.257 token.
+
+<BpeLab />
+
+<CodeRunner title="bpe_manual.py" code={String.raw`
+from collections import Counter
+
+korpus = "makan makanan dimakan pemakan makan minum minuman diminum"
+kata = [list(w) + ["_"] for w in korpus.split()]     # "_" menandai akhir kata
+
+def pasangan_terbanyak(kata):
+    hitung = Counter()
+    for w in kata:
+        for a, b in zip(w, w[1:]):
+            hitung[(a, b)] += 1
+    return hitung.most_common(1)[0]
+
+def gabung(kata, pasangan):
+    a, b = pasangan
+    hasil = []
+    for w in kata:
+        baru, i = [], 0
+        while i < len(w):
+            if i < len(w) - 1 and w[i] == a and w[i + 1] == b:
+                baru.append(a + b); i += 2
+            else:
+                baru.append(w[i]); i += 1
+        hasil.append(baru)
+    return hasil
+
+print("awal  :", sum(len(w) for w in kata), "token")
+for langkah in range(1, 7):
+    (p, n) = pasangan_terbanyak(kata)
+    kata = gabung(kata, p)
+    print(f"merge {langkah}: '{p[0]}' + '{p[1]}' -> '{p[0] + p[1]}' (muncul {n}x) | total {sum(len(w) for w in kata)} token")
+print([" ".join(w) for w in kata])
+`} />
+
+### Kenapa tokenisasi penting untuk AI engineer?
+
+- **Biaya dan batas konteks dihitung per token.** Tokenizer yang sebagian besar dilatih dengan teks bahasa Inggris sering memecah bahasa lain menjadi lebih banyak token, sehingga teks dengan makna yang sama bisa lebih mahal dan lebih cepat memenuhi konteks.
+- **Banyak “kebodohan” LLM berasal dari tokenisasi.** Model tidak melihat huruf satu per satu, jadi menghitung huruf dalam sebuah kata atau mengeja terbalik bisa sulit baginya. Angka juga bisa terpotong dengan cara aneh, misalnya “2026” menjadi “20” dan “26”.
+- **Tokenizer dan model adalah pasangan.** Model hanya mengerti ID dari tokenizer yang dipakai saat training. Mengganti tokenizer berarti harus melatih ulang embedding.
+
+<Latihan>
+
+1. Lanjutkan BPE di atas satu langkah. Pasangan apa yang kemungkinan digabung berikutnya? Cek dengan lab.
+2. Kenapa tokenisasi per kata buruk untuk kata seperti “ketidakberesannya”?
+3. Kenapa LLM bisa salah menjawab “ada berapa huruf r di kata ‘strawberry’”?
+
+<Jawaban>
+
+1. Setelah langkah 6, “minum” muncul sebagai `mi · n · u · m · _` di tiga kata (minum, minuman, diminum). Kandidatnya `mi + n`, `n + u`, atau `u + m`, masing-masing muncul 3 kali. Penggabungan berikutnya akan terus berlanjut sampai terbentuk token `minum`.
+2. Kata turunan yang panjang dan jarang muncul kemungkinan besar tidak ada di vocabulary, sehingga dianggap token “tidak dikenal” dan maknanya hilang. Subword bisa memecahnya menjadi potongan bermakna seperti “ke · tidak · beres · an · nya”.
+3. Model tidak melihat huruf-huruf individual, melainkan token seperti “str” dan “awberry”. Informasi jumlah huruf “r” tidak tersedia secara langsung, jadi model harus “menebaknya” dari pola yang pernah ia pelajari.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.token} />
+
+</Section>
+
+<Section id="embedding" kicker="Bagian 2" title="Embedding: dari ID ke makna" short="Embedding">
+
+<Intinya>Embedding mengubah setiap ID token menjadi vektor angka yang padat, misalnya 768 angka. Vektor ini dipelajari selama training, sehingga token dengan makna mirip berakhir di posisi yang berdekatan, persis seperti contoh rating film di Modul 1.</Intinya>
+
+### Dari one-hot ke vektor padat
+
+ID token hanyalah nomor urut. Nomor 3 tidak “lebih mirip” dengan nomor 4 daripada dengan nomor 4.000. Cara naifnya adalah **one-hot**: vektor sepanjang vocabulary yang isinya nol semua kecuali satu angka 1. Vektor ini panjang sekali (50.257 dimensi untuk GPT-2) dan setiap kata tegak lurus dengan kata lain, jadi cosine similarity semua pasangan adalah 0.
+
+**Embedding** menggantinya dengan vektor pendek dan padat. Di PyTorch, `nn.Embedding(vocab_size, d)` adalah sebuah **tabel lookup**: matriks berukuran vocab × d, dan token dengan ID 3 mengambil baris ke-3.
+
+```python
+emb = torch.nn.Embedding(5, 3)
+one_hot = torch.nn.functional.one_hot(torch.tensor([3]), 5).float()
+print(torch.allclose(emb(torch.tensor([3])), one_hot @ emb.weight))   # True
+```
+
+Lookup itu identik dengan **one-hot dikali matriks bobot** (Modul 1). Bedanya hanya efisiensi: mengambil satu baris jauh lebih cepat daripada mengalikan dengan vektor yang hampir semuanya nol.
+
+### Dari mana maknanya datang?
+
+Awalnya, isi tabel embedding acak. Selama training, gradien mendorong token-token yang muncul dalam konteks serupa ke arah yang serupa. “Kopi” dan “teh” sering muncul setelah “minum”, jadi vektor keduanya bergeser saling mendekat.
+
+<Analogi title="Analogi peta kota">Bayangkan menempatkan setiap kata di peta kota. Awalnya semua disebar acak. Setiap kali dua kata muncul dalam konteks yang mirip, keduanya dipindahkan sedikit agar berdekatan. Setelah jutaan kalimat, terbentuklah “lingkungan”: makanan di satu area, tempat di area lain. Bahkan arah pun bisa bermakna. Contoh terkenal dari model word2vec: vektor “raja” − “pria” + “wanita” berada dekat dengan “ratu”.</Analogi>
+
+Lab ini melakukannya sungguhan: setiap kata di korpus mini-project dimulai dari vektor acak, lalu dilatih dengan metode word2vec (skip-gram dengan negative sampling) langsung di browser.
+
+<EmbeddingLab />
+
+### Embedding ada di mana-mana
+
+- **Input LLM:** setiap token diubah menjadi embedding sebelum masuk blok Transformer pertama
+- **Pencarian semantik dan RAG (Modul 6):** seluruh kalimat atau dokumen diubah menjadi satu vektor, lalu dicari yang paling mirip dengan cosine similarity
+- **Rekomendasi:** pengguna dan produk ditempatkan di ruang yang sama
+
+<Latihan>
+
+1. Model punya vocabulary 32.000 token dan dimensi embedding 4.096. Berapa parameter tabel embedding-nya? <Cek ans={131072000} tol={0.5} unit="parameter" />
+2. Kenapa one-hot tidak bisa menangkap bahwa “kopi” dan “teh” mirip?
+
+<Jawaban>
+
+1. 32.000 × 4.096 = **131.072.000** parameter, sekitar 131 juta hanya untuk tabel embedding.
+2. Setiap vektor one-hot hanya punya satu angka 1 di posisi berbeda, sehingga dot product dan cosine similarity antara dua kata berbeda selalu 0. Semua kata sama jauhnya satu sama lain, dan tidak ada ruang untuk menyimpan kemiripan.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.embed} />
+
+</Section>
+
+<Section id="attention" kicker="Bagian 3" title="Attention: inti dari Transformer" short="Attention">
+
+<Intinya>Attention memungkinkan setiap token “mencari” informasi dari token-token lain yang relevan. Setiap token mengajukan pertanyaan (query), mencocokkannya dengan label semua token (key), lalu mengambil campuran isi (value) yang bobotnya sesuai tingkat kecocokan.</Intinya>
+
+<Analogi title="Analogi mencari buku di perpustakaan">**Query (Q)** adalah pertanyaanmu, misalnya “aku butuh buku tentang memasak ikan”. **Key (K)** adalah label di punggung setiap buku. **Value (V)** adalah isi bukunya. Kamu membandingkan pertanyaanmu dengan setiap label (dot product), lalu membaca beberapa buku: yang paling cocok dibaca dengan teliti, yang kurang cocok hanya sekilas (softmax). Hasilnya adalah rangkuman dari bacaan itu (rata-rata berbobot dari value).</Analogi>
+
+Dalam kalimat “kucing itu lapar karena belum makan”, token “lapar” perlu tahu **siapa** yang lapar. Query-nya kira-kira bertanya “kata benda mana yang aku jelaskan?”, dan key milik “kucing” menjawab paling cocok.
+
+### Rumusnya
+
+$$
+\text{Attention}(Q, K, V) = \text{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}\right) V
+$$
+
+Q, K, dan V dihasilkan dari embedding token yang sama, dikalikan dengan tiga matriks bobot berbeda yang dipelajari: $Q = XW_Q$, $K = XW_K$, $V = XW_V$.
+
+### Contoh hitung manual
+
+Tiga token: “kucing”, “itu”, “lapar”. Kita hitung output untuk token “lapar” saja, dengan dimensi $d_k = 2$.
+
+| Token | Key (K) | Value (V) |
+| --- | --- | --- |
+| kucing | [2, 0] | [1, 0] |
+| itu | [0, 1] | [0, 1] |
+| lapar | [1, 1] | [0,5; 0,5] |
+
+Query milik “lapar” = [1, 0].
+
+1. **Skor** (query · key): kucing = 1×2 + 0×0 = **2**, itu = 1×0 + 0×1 = **0**, lapar = 1×1 + 0×1 = **1**
+2. **Skala** dengan √2 ≈ 1,414: [1,414; 0; 0,707]
+3. **Softmax** menjadi bobot: [**0,576**; **0,140**; **0,284**]. Hampir 58% perhatian jatuh ke “kucing”.
+4. **Output** = 0,576 × [1, 0] + 0,140 × [0, 1] + 0,284 × [0,5; 0,5] = **[0,718; 0,282]**
+
+Representasi baru “lapar” kini didominasi informasi dari “kucing”. Setelah attention, token tidak lagi berdiri sendiri, melainkan sudah “tahu” konteksnya.
+
+<AttentionCalcLab />
+
+### Kenapa dibagi √d_k?
+
+Dot product dua vektor acak berdimensi d punya standar deviasi sekitar √d. Hasil eksperimen dengan 10.000 pasangan vektor acak:
+
+| Dimensi d | Std dot product | Std setelah dibagi √d |
+| --- | --- | --- |
+| 4 | 1,99 | 1,00 |
+| 64 | 8,01 | 1,00 |
+| 512 | 22,49 | 0,99 |
+
+Tanpa pembagian, skor untuk d = 512 sangat besar, sehingga softmax menjadi jenuh: satu token mendapat hampir seluruh bobot dan sisanya ≈ 0. Gradien softmax yang jenuh hampir nol (ingat sigmoid di Modul 4). Dengan pembagian √d, bobot tetap terbagi ke beberapa token, dan gradien bisa mengalir.
+
+<ScaleLab />
+
+### Causal mask: jangan mengintip masa depan
+
+Model GPT dilatih untuk menebak token berikutnya. Kalau token ke-5 boleh melihat token ke-6, tugasnya menjadi terlalu mudah, seperti ujian dengan kunci jawaban di sebelah soal. Solusinya: skor ke token-token setelahnya diganti −∞ sebelum softmax, sehingga bobotnya menjadi 0. Hasilnya matriks attention berbentuk segitiga bawah, seperti terlihat pada lab di Bagian 4.
+
+<CodeRunner title="attention_numpy.py" code={String.raw`
+import numpy as np
+
+def softmax(x, axis=-1):
+    e = np.exp(x - x.max(axis=axis, keepdims=True))
+    return e / e.sum(axis=axis, keepdims=True)
+
+# ---------- 1. contoh manual: "kucing itu lapar" ----------
+K = np.array([[2, 0], [0, 1], [1, 1]], dtype=float)
+V = np.array([[1, 0], [0, 1], [0.5, 0.5]])
+q = np.array([1.0, 0.0])                              # query milik "lapar"
+skor = K @ q / np.sqrt(2)
+bobot = softmax(skor)
+print("bobot  :", bobot.round(3))                    # [0.576 0.14  0.284]
+print("output :", (bobot @ V).round(3))              # [0.718 0.282]
+
+# ---------- 2. kenapa dibagi sqrt(d) ----------
+rng = np.random.default_rng(0)
+for d in (4, 64, 512):
+    a, b = rng.normal(size=(10_000, d)), rng.normal(size=(10_000, d))
+    dot = (a * b).sum(1)
+    print(f"d={d:4d} | std dot product {dot.std():6.2f} | setelah dibagi sqrt(d) {(dot / np.sqrt(d)).std():.2f}")
+
+d = 512
+q, keys = rng.normal(size=(2000, 1, d)), rng.normal(size=(2000, 8, d))   # 2.000 percobaan, 8 token
+skor = (keys * q).sum(-1)
+print("rata-rata bobot terbesar tanpa skala  :", softmax(skor).max(-1).mean().round(3))
+print("rata-rata bobot terbesar dengan skala :", softmax(skor / np.sqrt(d)).max(-1).mean().round(3))
+
+# ---------- 3. self-attention lengkap dengan causal mask ----------
+T, dm = 5, 8
+X = rng.normal(size=(T, dm))                         # 5 token, embedding 8 dimensi
+Wq, Wk, Wv = (rng.normal(size=(dm, dm)) / np.sqrt(dm) for _ in range(3))
+Q, K, V = X @ Wq, X @ Wk, X @ Wv
+S = Q @ K.T / np.sqrt(dm)
+mask = np.tril(np.ones((T, T)))                      # 1 = boleh dilihat
+S = np.where(mask == 1, S, -np.inf)                  # masa depan = -inf
+A = softmax(S)
+print("matriks attention (segitiga bawah):")
+print(A.round(2))
+print("output:", (A @ V).shape)
+`} />
+
+### Biaya attention: O(n²)
+
+Setiap token dibandingkan dengan setiap token lain, sehingga matriks skornya berukuran n × n. Seperti dibahas di Modul 2, menggandakan panjang konteks membuat komputasi attention naik 4 kali.
+
+<Latihan>
+
+1. Ulangi contoh manual, tapi dengan query milik “lapar” = [0, 1]. Token mana yang paling diperhatikan? Cek dengan tombol “Query latihan 1” di lab.
+2. Kenapa Q dan K perlu dua matriks berbeda, tidak memakai embedding apa adanya?
+3. Apa yang terjadi pada bobot attention kalau semua skor sama besarnya?
+
+<Jawaban>
+
+1. Skor = [0, 1, 1], lalu dibagi √2 menjadi [0; 0,707; 0,707]. Softmax ≈ [0,197; 0,401; 0,401]. Perhatian kini terbagi rata antara “itu” dan “lapar”, dan “kucing” paling sedikit. Query yang berbeda menghasilkan pola perhatian yang berbeda.
+2. Peran “bertanya” dan “dicari” berbeda. $W_Q$ dan $W_K$ memungkinkan model mempelajari jenis hubungan tertentu, misalnya “kata sifat mencari kata benda”. Kalau memakai embedding apa adanya, setiap token akan paling memperhatikan dirinya sendiri atau token yang identik.
+3. Softmax dari skor yang sama menghasilkan bobot yang rata (1/n untuk setiap token), sehingga output-nya adalah rata-rata biasa dari semua value.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.attn} />
+
+</Section>
+
+<Section id="multi-head" kicker="Bagian 4" title="Multi-head attention dan informasi posisi" short="Multi-head & posisi">
+
+<Intinya>Satu attention hanya bisa mencari satu jenis hubungan dalam satu waktu. Multi-head attention menjalankan beberapa attention paralel yang masing-masing mempelajari pola berbeda. Karena attention sendiri tidak peduli urutan, informasi posisi harus ditambahkan secara eksplisit.</Intinya>
+
+### Banyak head, banyak sudut pandang
+
+<Analogi title="Analogi tim analis">Satu kalimat dianalisis oleh beberapa ahli sekaligus. Ahli tata bahasa mencari subjek dari setiap kata kerja, ahli rujukan mencari kata yang dimaksud oleh “ia” atau “itu”, dan ahli lokal hanya melihat kata-kata di sekitarnya. Hasil analisis mereka digabungkan.</Analogi>
+
+Secara teknis, dimensi model d dibagi ke h head. Dengan d = 768 dan 12 head, setiap head bekerja pada 64 dimensi. Setiap head menghitung attention-nya sendiri, lalu hasilnya disambung kembali menjadi 768 dimensi dan dilewatkan ke satu layer linear. Total komputasinya kira-kira sama dengan satu attention besar, tapi kemampuannya jauh lebih kaya.
+
+### Bukti: head-head di mini-GPT benar-benar berspesialisasi
+
+Lab ini menjalankan mini-GPT tingkat karakter dari mini-project langsung di browser. Untuk teks “Ani minum teh manis”:
+
+- **Layer 1, head 3** hampir selalu melihat **karakter tepat sebelumnya**, rata-rata 86% perhatiannya. Head ini belajar sendiri bahwa huruf sebelumnya sangat membantu menebak huruf berikutnya.
+- **Layer 3, head 1** banyak melihat **spasi**, yaitu batas kata. Ini membantu model mengetahui kata mana yang sedang ditulis, misalnya bahwa setelah “minum” biasanya muncul nama minuman.
+
+Tidak ada yang memprogram pola-pola ini. Semuanya muncul dari training dengan gradient descent. Ketik kalimat lain dan periksa apakah polanya bertahan.
+
+<AttentionMapLab />
+
+### Attention buta urutan
+
+Coba acak urutan token di input. Output attention ikut teracak dengan cara **yang sama persis**, tapi nilainya tidak berubah sama sekali:
+
+```python
+attn = torch.nn.MultiheadAttention(8, 2, batch_first=True)
+x = torch.randn(1, 4, 8); perm = torch.tensor([2, 0, 3, 1])
+y1, _ = attn(x, x, x)
+y2, _ = attn(x[:, perm], x[:, perm], x[:, perm])
+print(torch.allclose(y1[:, perm], y2, atol=1e-6))   # True
+```
+
+Bagi attention murni, “anjing menggigit orang” dan “orang menggigit anjing” berisi informasi yang sama. Padahal maknanya jauh berbeda. Karena itu, posisi harus disuntikkan.
+
+### Tiga cara memberi informasi posisi
+
+| Cara | Ide | Dipakai di |
+| --- | --- | --- |
+| Positional embedding yang dipelajari | Tabel embedding kedua untuk posisi 0, 1, 2, …, lalu dijumlahkan dengan token embedding | GPT-2, BERT, mini-GPT di modul ini |
+| Sinusoidal | Posisi dikodekan dengan gelombang sinus dan kosinus berbagai frekuensi, tanpa parameter | Paper Transformer asli (2017) |
+| RoPE (rotary) | Vektor Q dan K diputar dengan sudut yang bergantung posisi, sehingga dot product-nya peka terhadap **jarak relatif** | Banyak LLM modern, misalnya keluarga LLaMA |
+
+Analogi: token embedding adalah “siapa kamu”, positional embedding adalah “nomor kursimu”. Keduanya dijumlahkan, sehingga setiap token membawa identitas sekaligus lokasinya.
+
+<Latihan>
+
+1. Model dengan d = 1.024 memakai 16 head. Berapa dimensi setiap head? <Cek ans={64} tol={0.5} unit="dimensi" />
+2. Kenapa positional embedding yang dipelajari membuat model sulit menangani teks yang lebih panjang daripada saat training?
+
+<Jawaban>
+
+1. 1.024 / 16 = **64** dimensi per head.
+2. Tabel positional embedding hanya punya baris untuk posisi 0 sampai panjang maksimum saat training. Posisi di luar itu tidak punya vektor sama sekali (atau vektornya tidak pernah dilatih). Metode relatif seperti RoPE lebih mudah diperluas ke konteks yang lebih panjang.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.mha} />
+
+</Section>
+
+<Section id="blok" kicker="Bagian 5" title="Blok Transformer lengkap" short="Blok Transformer">
+
+<Intinya>Satu blok Transformer berisi dua sub-layer: attention (token saling bertukar informasi) dan feed-forward (setiap token memproses informasinya sendiri). Keduanya dibungkus LayerNorm dan residual connection. Model besar hanyalah tumpukan blok yang sama, misalnya 12 blok untuk GPT-2 kecil.</Intinya>
+
+### Alur satu blok (gaya GPT, pre-LayerNorm)
+
+$$
+\mathbf{x} \leftarrow \mathbf{x} + \text{MultiHeadAttention}(\text{LayerNorm}(\mathbf{x}))
+$$
+
+$$
+\mathbf{x} \leftarrow \mathbf{x} + \text{FFN}(\text{LayerNorm}(\mathbf{x}))
+$$
+
+<Analogi title="Analogi rapat kerja">Di sesi **attention**, setiap peserta mendengarkan peserta lain dan mencatat hal yang relevan. Di sesi **feed-forward**, setiap peserta kembali ke mejanya dan mengolah catatannya sendiri. Residual connection memastikan catatan lama tidak pernah dibuang, hanya ditambah.</Analogi>
+
+### Feed-forward network (FFN)
+
+FFN adalah MLP dua layer dari Modul 4 yang diterapkan ke setiap token secara terpisah: dimensinya diperbesar 4 kali (768 → 3.072), dilewatkan GELU, lalu dikecilkan kembali (3.072 → 768). Banyak penelitian menunjukkan bahwa sebagian besar “pengetahuan faktual” model tersimpan di bobot-bobot FFN ini.
+
+### Kenapa LayerNorm dan residual?
+
+Persis alasan dari Modul 4: LayerNorm menjaga skala sinyal tetap stabil di setiap sampel tanpa bergantung ukuran batch, dan residual connection memberi jalan tol untuk gradien, sehingga tumpukan puluhan blok tetap bisa dilatih. Versi **pre-LayerNorm** (normalisasi sebelum sub-layer) lebih stabil untuk model dalam daripada versi asli yang menormalisasi setelahnya.
+
+### Menghitung parameter GPT-2 kecil
+
+Untuk dimensi d, satu blok punya:
+
+| Komponen | Parameter |
+| --- | --- |
+| Q, K, V (tiga matriks d × d + bias) | 3d² + 3d |
+| Proyeksi output attention | d² + d |
+| FFN: d → 4d | 4d² + 4d |
+| FFN: 4d → d | 4d² + d |
+| Dua LayerNorm (skala + geser) | 4d |
+| **Total per blok** | **12d² + 13d** |
+
+Dengan d = 768, 12 blok, vocabulary 50.257, dan konteks 1.024:
+
+- 12 blok × (12 × 768² + 13 × 768) = 12 × 7.087.872 = **85.054.464**
+- Token embedding: 50.257 × 768 = **38.597.376**
+- Position embedding: 1.024 × 768 = **786.432**
+- LayerNorm terakhir: 2 × 768 = **1.536**
+- **Total: 124.439.808 parameter**, itulah “124M” milik GPT-2 kecil
+
+Layer output yang mengubah vektor menjadi logits memakai ulang matriks token embedding (*weight tying*), jadi tidak menambah parameter. Perhatikan juga bahwa hampir sepertiga parameter GPT-2 kecil ada di tabel embedding saja.
+
+<BlockParamLab />
+
+<CodeRunner title="hitung_parameter.py" code={String.raw`
+def parameter_gpt(d, n_blok, vocab, konteks, weight_tying=True):
+    per_blok = 12 * d * d + 13 * d                   # QKV + proyeksi + FFN (4x) + 2 LayerNorm
+    blok = n_blok * per_blok
+    embedding = vocab * d + konteks * d              # token + posisi
+    output = 2 * d + (0 if weight_tying else vocab * d + vocab)   # LayerNorm akhir (+ linear jika tidak di-tie)
+    return blok, embedding, output, blok + embedding + output
+
+for nama, args in {
+    "mini-GPT (modul ini)": (96, 3, 35, 64, False),
+    "GPT-2 kecil": (768, 12, 50257, 1024, True),
+    "GPT-2 medium": (1024, 24, 50257, 1024, True),
+    "GPT-2 XL": (1600, 48, 50257, 1024, True),
+}.items():
+    blok, emb, out, total = parameter_gpt(*args)
+    print(f"{nama:22s} total {total:>13,} | blok {blok:>13,} | embedding {emb:>11,} ({emb / total:.0%})")
+`} />
+
+<Latihan>
+
+1. Berapa kira-kira parameter per blok kalau d = 4.096 (dalam juta)? <Cek ans={201} tol={2} unit="juta" />
+2. Kenapa FFN diterapkan per token, sedangkan attention melibatkan semua token?
+3. Apa yang terjadi kalau residual connection dihapus dari model 48 blok?
+
+<Jawaban>
+
+1. 12 × 4.096² ≈ 12 × 16,8 juta ≈ **201 juta** parameter per blok (suku 13d sangat kecil dibandingkan). Model dengan 32 blok seperti itu sudah memiliki sekitar 6,4 miliar parameter, belum termasuk embedding.
+2. Pembagian tugasnya jelas: attention mengumpulkan informasi antar token, FFN mengolah informasi yang sudah terkumpul. Memproses per token juga membuat FFN sangat mudah diparalelkan.
+3. Gradien harus melewati 48 × 2 sub-layer secara berurutan tanpa jalan pintas, sehingga sangat rentan vanishing atau exploding gradient. Model akan sangat sulit, bahkan mustahil, dilatih.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.block} />
+
+</Section>
+
+<Section id="pretraining" kicker="Bagian 6" title="Pretraining dan tiga keluarga Transformer" short="Pretraining">
+
+<Intinya>LLM belajar dari teks mentah dengan tugas yang sangat sederhana: menebak token berikutnya. Tugas itu memaksa model mempelajari tata bahasa, fakta, dan pola penalaran. Dari arsitektur yang sama lahir tiga keluarga model dengan kegunaan berbeda.</Intinya>
+
+### Next-token prediction: self-supervised learning
+
+Tidak perlu label buatan manusia. Teks itu sendiri adalah labelnya: input adalah teks, target adalah teks yang **sama digeser satu posisi**.
+
+| Posisi | 1 | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- |
+| Input | Saya | minum | teh | manis |
+| Target | minum | teh | manis | . |
+
+Dalam satu kalimat, model mendapat banyak soal latihan sekaligus, satu di setiap posisi. Loss-nya adalah cross-entropy dari Modul 1 dan 4, dirata-rata di semua posisi. Inilah baris `y = src[i + 1 : i + BLOCK + 1]` di kode mini-GPT.
+
+<Analogi title="Analogi tebak kata">Untuk bisa terus menebak kata berikutnya dengan tepat dari miliaran halaman, model “terpaksa” memahami tata bahasa, mengingat fakta (“Ibu kota Indonesia adalah …”), dan meniru pola penalaran.</Analogi>
+
+### Perplexity: seberapa “bingung” model
+
+$$
+\text{Perplexity} = e^{\text{loss}}
+$$
+
+Perplexity bisa dibaca sebagai “model ragu di antara berapa banyak pilihan”. Mini-GPT di modul ini mulai dengan loss 3,69 (perplexity ≈ 40, sedikit lebih buruk daripada menebak acak dari 35 karakter), lalu turun ke loss validasi 0,272 (perplexity ≈ **1,31**). Model hampir selalu yakin karakter apa yang datang berikutnya, karena korpusnya sangat terstruktur.
+
+Lihat sendiri di lab ini: setiap kolom adalah satu soal latihan, dan mini-GPT menjawabnya. Kalimat yang polanya ada di korpus mendapat loss rendah, kalimat yang asing mendapat loss tinggi.
+
+<NextTokenLab />
+
+### Tiga keluarga Transformer
+
+| Keluarga | Contoh | Cara training | Attention | Unggul untuk |
+| --- | --- | --- | --- | --- |
+| Encoder-only | BERT | Menebak kata yang disembunyikan (*masked LM*) | Dua arah: melihat kiri dan kanan | Klasifikasi teks, NER, embedding untuk pencarian |
+| Decoder-only | GPT, Claude, LLaMA | Menebak token berikutnya | Satu arah (causal mask) | Menghasilkan teks, chatbot, kode |
+| Encoder-decoder | T5, model terjemahan | Mengubah satu urutan menjadi urutan lain | Encoder dua arah, decoder causal + cross-attention ke encoder | Terjemahan, ringkasan |
+
+Hampir semua LLM serbaguna saat ini memakai arsitektur decoder-only.
+
+### Setelah pretraining
+
+Model hasil pretraining pandai melanjutkan teks, tapi belum tentu pandai mengikuti perintah. Biasanya ada tahap lanjutan: **instruction tuning** (dilatih dengan pasangan perintah dan jawaban yang baik), lalu **penyelarasan dengan preferensi manusia** seperti RLHF. Keduanya dibahas di Modul 8.
+
+### KV cache: rahasia generasi yang cepat
+
+Saat menghasilkan teks, model menambahkan satu token per langkah. Key dan value untuk token-token sebelumnya tidak berubah, jadi tidak perlu dihitung ulang. Nilai-nilai itu disimpan di **KV cache**, sehingga setiap langkah hanya menghitung Q, K, dan V untuk token baru. Harganya adalah memori: KV cache tumbuh seiring panjang konteks, dan inilah salah satu alasan konteks panjang mahal saat inferensi.
+
+<Latihan>
+
+1. Loss validasi sebuah LLM adalah 2,0. Berapa perplexity-nya, dan apa artinya? <Cek ans={7.39} tol={0.05} />
+2. Kamu ingin membuat model klasifikasi sentimen ulasan produk dengan data berlabel terbatas. Keluarga Transformer mana yang paling cocok sebagai titik awal?
+3. Kenapa model BERT tidak bisa dipakai langsung untuk menulis teks panjang seperti GPT?
+
+<Jawaban>
+
+1. e² ≈ **7,4**. Rata-rata, model ragu seolah memilih secara acak di antara sekitar 7 token yang sama kemungkinannya.
+2. Encoder-only seperti BERT, atau model embedding. Representasinya melihat konteks dua arah, cocok untuk memahami keseluruhan ulasan, dan cukup ditambah satu layer klasifikasi lalu di-fine-tune.
+3. BERT dilatih dengan attention dua arah untuk menebak kata yang disembunyikan di tengah, bukan untuk menebak token berikutnya dari kiri ke kanan. Tidak ada mekanisme alami untuk menghasilkan teks satu per satu.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.pretrain} />
+
+</Section>
+
+<Section id="decoding" kicker="Bagian 7" title="Decoding: dari probabilitas ke teks" short="Decoding">
+
+<Intinya>Di setiap langkah, model hanya menghasilkan distribusi probabilitas untuk token berikutnya. Strategi decoding menentukan cara memilih token dari distribusi itu. Temperature, top-k, dan top-p mengatur keseimbangan antara jawaban yang aman dan jawaban yang kreatif.</Intinya>
+
+### Contoh: kata berikutnya setelah “Saya minum …”
+
+Misalkan model memberi logits untuk lima kandidat: “teh” 3,0, “kopi” 2,5, “air” 2,0, “jus” 1,0, dan “batu” −1,0. Setelah softmax, probabilitasnya 0,47, 0,29, 0,17, 0,06, dan 0,01.
+
+### Greedy: selalu ambil yang tertinggi
+
+Pilih “teh”, lalu ulangi untuk token berikutnya. Sederhana dan deterministik, tapi teks panjang yang dihasilkan cenderung datar dan mudah terjebak mengulang frasa yang sama.
+
+### Temperature: mengatur ketajaman distribusi
+
+Logits dibagi dengan temperature T sebelum softmax.
+
+- **T kurang dari 1** mempertajam: “teh” naik dari 0,47 ke 0,66. Lebih konsisten, cocok untuk ekstraksi data atau jawaban faktual.
+- **T lebih dari 1** meratakan: “batu” naik dari 0,01 ke 0,03. Lebih beragam, tapi peluang pilihan aneh ikut naik.
+- **T mendekati 0** setara dengan greedy.
+
+### Top-k dan top-p: memangkas ekor yang aneh
+
+- **Top-k:** hanya k token teratas yang boleh dipilih, lalu probabilitasnya dinormalisasi ulang. Dengan k = 3, kandidatnya hanya “teh”, “kopi”, dan “air” dengan probabilitas baru 0,51, 0,31, dan 0,19. “Batu” tidak mungkin terpilih.
+- **Top-p (nucleus):** ambil token teratas sampai jumlah probabilitasnya mencapai p. Dengan p = 0,9: teh (0,47) → + kopi (0,76) → + air (0,93), dan batas 0,9 terlampaui, jadi kandidatnya teh, kopi, dan air. Kelebihannya, jumlah kandidat menyesuaikan diri: banyak saat model ragu, sedikit saat model yakin.
+
+<DecodingLab />
+
+<CodeRunner title="decoding.py" code={String.raw`
+import numpy as np
+
+kata = np.array(["teh", "kopi", "air", "jus", "batu"])
+logits = np.array([3.0, 2.5, 2.0, 1.0, -1.0])
+
+def softmax(x):
+    e = np.exp(x - x.max())
+    return e / e.sum()
+
+def distribusi(logits, temperature=1.0, top_k=None, top_p=None):
+    p = softmax(logits / temperature)
+    urut = np.argsort(-p)
+    simpan = np.ones_like(p, dtype=bool)
+    if top_k is not None:
+        simpan[urut[top_k:]] = False
+    if top_p is not None:
+        kumulatif = np.cumsum(p[urut])
+        batas = np.searchsorted(kumulatif, top_p) + 1    # ambil sampai jumlahnya mencapai p
+        simpan[urut[batas:]] = False
+    p = np.where(simpan, p, 0)
+    return p / p.sum()
+
+for judul, kw in [("T = 1", {}), ("T = 0,5", {"temperature": 0.5}), ("T = 1,5", {"temperature": 1.5}),
+                  ("top-k = 3", {"top_k": 3}), ("top-p = 0,9", {"top_p": 0.9})]:
+    p = distribusi(logits, **kw)
+    print(f"{judul:12s}", "  ".join(f"{k} {v:.2f}" for k, v in zip(kata, p)))
+
+rng = np.random.default_rng(0)
+sampel = rng.choice(kata, size=1000, p=distribusi(logits, temperature=1.5))
+print("1.000 sampel dengan T = 1,5:", {str(k): int((sampel == k).sum()) for k in kata})
+`} />
+
+### Halusinasi dimulai di sini
+
+Model memilih token yang **masuk akal secara statistik**, bukan yang **benar secara fakta**. Mini-GPT di mini-project menghasilkan kalimat “Budi makan sore.” Kalimat itu terlihat seperti bahasa Indonesia dan setiap karakternya punya probabilitas wajar, tapi pola itu tidak pernah ada di data latih: setelah “makan” seharusnya muncul nama makanan. LLM besar melakukan hal yang sama dalam skala yang jauh lebih meyakinkan, misalnya mengarang judul paper yang terdengar asli. Cara mengurangi halusinasi, misalnya dengan RAG, dibahas di Modul 6.
+
+### Rekomendasi praktis
+
+| Tugas | Pengaturan umum |
+| --- | --- |
+| Ekstraksi data, klasifikasi, output JSON | Temperature 0 atau sangat rendah |
+| Tanya jawab faktual, kode | Temperature rendah (0–0,3) |
+| Chatbot umum | Temperature sedang (0,5–0,8) dengan top-p 0,9–0,95 |
+| Brainstorming, tulisan kreatif | Temperature lebih tinggi (0,8–1,0) |
+
+<Latihan>
+
+1. Dengan logits di atas dan top-k = 2, berapa probabilitas akhir “teh”? <Cek ans={0.62} tol={0.01} />
+2. Kenapa top-p lebih fleksibel daripada top-k?
+3. Sistemmu mengekstrak nomor faktur dari email ke format JSON. Pengaturan decoding apa yang kamu pilih, dan kenapa?
+
+<Jawaban>
+
+1. 0,470 / (0,470 + 0,285) ≈ **0,62** untuk “teh” dan 0,285 / 0,755 ≈ **0,38** untuk “kopi”.
+2. Top-k selalu menyisakan k kandidat, padahal kadang model sangat yakin (seharusnya cukup 1–2 kandidat) dan kadang sangat ragu (seharusnya lebih banyak). Top-p menyesuaikan jumlah kandidat dengan bentuk distribusinya.
+3. Temperature 0 (greedy). Tugasnya punya satu jawaban yang benar dan butuh konsistensi format. Variasi acak hanya menambah risiko salah ketik angka atau JSON yang rusak.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.decode} />
+
+</Section>
+
+<Section id="proyek" kicker="Mini-project" title="Mini-GPT dari nol" short="Mini-project">
+
+<Intinya>Kamu akan membangun GPT tingkat karakter lengkap, mulai dari tokenizer, embedding, causal multi-head attention, blok Transformer, training, sampai generate teks, lalu melatihnya pada korpus kalimat bahasa Indonesia. Setiap komponen di modul ini muncul dalam sekitar 150 baris kode.</Intinya>
+
+### Rencana
+
+1. Buat korpus: 3.000 kalimat sederhana dari pola-pola kalimat (sekitar 144 ribu karakter)
+2. Tokenizer tingkat karakter: 35 karakter unik menjadi ID 0–34
+3. Model: embedding token + posisi → 3 blok Transformer (4 head, d = 96) → LayerNorm → linear
+4. Latih 1.500 langkah dengan AdamW, lalu bandingkan teks sebelum dan sesudah training
+
+Kode ini butuh PyTorch, jadi jalankan di komputermu (`pip install torch`). Training-nya sekitar 70 detik di CPU.
+
+### Kode: `make_corpus.py`
+
+```python
+"""Membuat korpus kalimat bahasa Indonesia sederhana dari pola-pola kalimat."""
+import random
+
+random.seed(42)
+subjek = ["Ani", "Budi", "Citra", "Dimas", "ibu", "ayah", "adik", "kakak", "guru itu", "petani itu",
+          "nelayan itu", "dokter itu", "mahasiswa itu", "anak kecil itu", "pedagang itu"]
+kerja = {
+    "makan": ["nasi goreng", "sate ayam", "bakso", "pisang goreng", "roti bakar", "soto ayam"],
+    "minum": ["teh manis", "kopi hitam", "air putih", "jus jeruk", "es kelapa"],
+    "membaca": ["buku cerita", "koran pagi", "novel lama", "majalah sains", "surat dari nenek"],
+    "menulis": ["surat panjang", "puisi pendek", "laporan harian", "catatan kuliah", "cerita lucu"],
+    "membeli": ["sayur segar", "ikan laut", "beras baru", "buah mangga", "sepatu hitam"],
+    "memasak": ["sayur asem", "rendang", "nasi uduk", "sop buntut", "tempe goreng"],
+}
+tempat = ["di rumah", "di pasar", "di sekolah", "di kantor", "di warung", "di taman", "di dapur", "di perpustakaan"]
+waktu = ["pagi ini", "kemarin sore", "setiap hari", "pada malam hari", "minggu lalu", "sebelum tidur", "saat hujan"]
+perasaan = ["senang", "lelah", "lapar", "gembira", "sedih", "bersemangat"]
+alasan = ["karena hari ini libur", "karena cuaca cerah", "karena pekerjaannya selesai", "karena bertemu teman lama",
+          "karena hujan turun deras", "karena ujiannya sulit"]
+
+def kalimat():
+    s = random.choice(subjek)
+    k = random.choice(list(kerja))
+    o = random.choice(kerja[k])
+    pola = random.random()
+    if pola < 0.4:
+        teks = f"{s} {k} {o} {random.choice(tempat)} {random.choice(waktu)}."
+    elif pola < 0.7:
+        teks = f"{s} merasa {random.choice(perasaan)} {random.choice(alasan)}."
+    else:
+        teks = f"{s} suka {k} {o} {random.choice(tempat)}."
+    return teks[0].upper() + teks[1:]
+
+with open("korpus.txt", "w") as f:
+    for _ in range(3000):
+        f.write(kalimat() + "\n")
+print(open("korpus.txt").read()[:400])
+print(len(open("korpus.txt").read()), "karakter")
+```
+
+### Kode: `mini_gpt.py`
+
+```python
+"""Mini-GPT tingkat karakter: tokenizer, embedding, attention, blok Transformer, training, dan generate."""
+import math
+import time
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+torch.manual_seed(0)
+
+# ---------------- 1. data & tokenizer karakter ----------------
+teks = open("korpus.txt", encoding="utf-8").read()
+vocab = sorted(set(teks))
+stoi = {c: i for i, c in enumerate(vocab)}
+itos = {i: c for c, i in stoi.items()}
+encode = lambda s: [stoi[c] for c in s]
+decode = lambda ids: "".join(itos[i] for i in ids)
+
+data = torch.tensor(encode(teks))
+n = int(0.9 * len(data))
+train_data, val_data = data[:n], data[n:]
+
+# ---------------- 2. hyperparameter ----------------
+BLOCK = 64        # panjang konteks (berapa karakter yang bisa "dilihat")
+D = 96            # dimensi embedding
+HEADS = 4
+LAYERS = 3
+BATCH = 32
+STEPS = 1500
+LR = 3e-3
+
+
+def get_batch(split: str):
+    src = train_data if split == "train" else val_data
+    ix = torch.randint(len(src) - BLOCK - 1, (BATCH,))
+    x = torch.stack([src[i:i + BLOCK] for i in ix])
+    y = torch.stack([src[i + 1:i + BLOCK + 1] for i in ix])   # target = input digeser 1
+    return x, y
+
+
+# ---------------- 3. model ----------------
+class CausalSelfAttention(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.qkv = nn.Linear(D, 3 * D)          # Q, K, V sekaligus
+        self.proj = nn.Linear(D, D)
+        mask = torch.tril(torch.ones(BLOCK, BLOCK)).view(1, 1, BLOCK, BLOCK)
+        self.register_buffer("mask", mask)      # 1 = boleh dilihat, 0 = masa depan
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        B, T, C = x.shape
+        q, k, v = self.qkv(x).split(D, dim=2)
+        # pecah menjadi beberapa head: (B, HEADS, T, D/HEADS)
+        q, k, v = (t.view(B, T, HEADS, C // HEADS).transpose(1, 2) for t in (q, k, v))
+        skor = q @ k.transpose(-2, -1) / math.sqrt(C // HEADS)       # (B, HEADS, T, T)
+        skor = skor.masked_fill(self.mask[:, :, :T, :T] == 0, float("-inf"))
+        bobot = F.softmax(skor, dim=-1)
+        out = (bobot @ v).transpose(1, 2).contiguous().view(B, T, C)  # gabungkan head
+        return self.proj(out)
+
+
+class Block(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.ln1, self.ln2 = nn.LayerNorm(D), nn.LayerNorm(D)
+        self.attn = CausalSelfAttention()
+        self.ffn = nn.Sequential(nn.Linear(D, 4 * D), nn.GELU(), nn.Linear(4 * D, D), nn.Dropout(0.1))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = x + self.attn(self.ln1(x))          # residual + attention (token saling "berbicara")
+        x = x + self.ffn(self.ln2(x))           # residual + FFN (setiap token "berpikir" sendiri)
+        return x
+
+
+class MiniGPT(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tok_emb = nn.Embedding(len(vocab), D)
+        self.pos_emb = nn.Embedding(BLOCK, D)
+        self.blocks = nn.Sequential(*[Block() for _ in range(LAYERS)])
+        self.ln_f = nn.LayerNorm(D)
+        self.head = nn.Linear(D, len(vocab))
+
+    def forward(self, idx: torch.Tensor, targets: torch.Tensor | None = None):
+        B, T = idx.shape
+        pos = torch.arange(T)
+        x = self.tok_emb(idx) + self.pos_emb(pos)          # makna token + posisinya
+        x = self.ln_f(self.blocks(x))
+        logits = self.head(x)                              # (B, T, vocab)
+        loss = None
+        if targets is not None:
+            loss = F.cross_entropy(logits.view(-1, logits.size(-1)), targets.view(-1))
+        return logits, loss
+
+    @torch.no_grad()
+    def generate(self, idx: torch.Tensor, n_baru: int, temperature: float = 1.0, top_k: int | None = None):
+        for _ in range(n_baru):
+            logits, _ = self(idx[:, -BLOCK:])
+            logits = logits[:, -1, :] / temperature        # hanya posisi terakhir
+            if top_k is not None:
+                batas = torch.topk(logits, top_k).values[:, [-1]]
+                logits[logits < batas] = float("-inf")
+            probs = F.softmax(logits, dim=-1)
+            idx = torch.cat([idx, torch.multinomial(probs, 1)], dim=1)
+        return idx
+
+
+@torch.no_grad()
+def estimasi_loss(model: nn.Module) -> dict:
+    model.eval()
+    hasil = {}
+    for split in ("train", "val"):
+        hasil[split] = torch.stack([model(*get_batch(split))[1] for _ in range(50)]).mean().item()
+    model.train()
+    return hasil
+
+
+# ---------------- 4. training ----------------
+if __name__ == "__main__":
+    model = MiniGPT()
+    print(f"vocab {len(vocab)} karakter | {sum(p.numel() for p in model.parameters()):,} parameter")
+    print(f"loss acak seharusnya ln({len(vocab)}) = {math.log(len(vocab)):.3f}")
+
+    awal = torch.tensor([encode("Ibu ")])
+    print("\nSebelum training:", repr(decode(model.generate(awal, 60)[0].tolist())))
+
+    opt = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=0.01)
+    t0 = time.perf_counter()
+    for step in range(STEPS + 1):
+        if step % 300 == 0:
+            l = estimasi_loss(model)
+            print(f"step {step:4d} | loss latih {l['train']:.3f} | loss validasi {l['val']:.3f}")
+        xb, yb = get_batch("train")
+        _, loss = model(xb, yb)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    print(f"waktu training: {time.perf_counter() - t0:.0f} detik")
+    torch.save(model.state_dict(), "mini_gpt.pt")
+
+    torch.manual_seed(1)
+    print("\nSetelah training (temperature 0.8):")
+    out = model.generate(torch.tensor([encode("\n")]), 400, temperature=0.8)
+    print(decode(out[0].tolist()))
+```
+
+### Output
+
+```text
+vocab 35 karakter | 348,611 parameter
+loss acak seharusnya ln(35) = 3.555
+
+Sebelum training: 'Ibu .hvylw otjvaAmcscBNr.KwKK\nugouynjtiavKDwwMPiPk.ubcutCcCidPPM'
+step    0 | loss latih 3.688 | loss validasi 3.691
+step  300 | loss latih 0.312 | loss validasi 0.317
+step  600 | loss latih 0.280 | loss validasi 0.280
+step  900 | loss latih 0.269 | loss validasi 0.272
+step 1200 | loss latih 0.265 | loss validasi 0.271
+step 1500 | loss latih 0.268 | loss validasi 0.272
+waktu training: 70 detik
+
+Setelah training (temperature 0.8):
+
+Budi merasa lelah karena hujan turun deras.
+Dimas makan nasi goreng di pasar pada malam hari.
+Dimas suka membeli beras baru di rumah.
+Budi makan sore.
+Budi merasa lelah karena hari ini libur.
+Kakak memasak nasi uduk di sekolah pada malam hari.
+Ani suka minum teh manis di warung.
+Guru itu minum air putih di pasar pagi ini.
+Ayah suka membaca novel lama di perpustakaan.
+Ani makan nasi goreng di taman
+```
+
+### Coba model yang sudah dilatih di browser
+
+Bobot `mini_gpt.pt` hasil training di atas diekspor dan dijalankan di browser dengan forward pass yang sama persis (selisih logits terhadap PyTorch di bawah 0,00001). Ubah temperature, mulai dengan kata lain, atau bandingkan dengan model yang bobotnya masih acak.
+
+<MiniGptLab />
+
+### Cara membaca hasilnya
+
+- **Loss awal sesuai teori.** Loss 3,69 dekat dengan ln(35) = 3,56, artinya model awal menebak hampir acak. Ini cek kewarasan dari Modul 4.
+- **Dari acak menjadi kalimat.** Sebelum training, outputnya karakter acak. Setelah 70 detik di CPU, model menghasilkan kalimat dengan huruf kapital, spasi, dan titik yang benar, serta pasangan kata yang masuk akal seperti “minum teh manis” dan “membaca novel lama”.
+- **Tidak overfit.** Loss latih (0,268) dan validasi (0,272) hampir sama. Korpusnya berasal dari pola yang sama, jadi yang dipelajari model memang polanya, bukan hafalan kalimat tertentu. Lab di atas menunjukkan banyak kalimat yang dihasilkan memang tidak pernah ada di korpus.
+- **Halusinasi kecil.** “Budi makan sore.” tidak pernah ada di data latih. Model merangkai potongan yang masing-masing wajar menjadi kalimat yang tidak benar, persis mekanisme halusinasi di LLM besar (Bagian 7).
+- **Pola attention-nya bisa diamati.** Lab di Bagian 4 memakai model yang sama.
+
+<Latihan title="Tantangan (pilih minimal dua)">
+
+1. Ubah temperature menjadi 0,3 dan 1,5. Bandingkan hasilnya dan hitung berapa kalimat yang “aneh”.
+2. Ganti positional embedding yang dipelajari dengan sinusoidal, lalu bandingkan loss validasinya.
+3. Ganti tokenizer karakter dengan BPE buatanmu dari Bagian 1, lalu lihat pengaruhnya pada panjang urutan dan kualitas teks.
+4. Tambahkan KV cache di fungsi `generate` dan ukur percepatannya untuk 1.000 karakter.
+5. Latih pada teks lain, misalnya kumpulan catatan atau ceritamu sendiri, dan amati apa yang dipelajari model.
+
+Simpan di GitHub. Bisa menjelaskan setiap baris mini-GPT buatan sendiri adalah bekal terbaik untuk pertanyaan interview tentang Transformer dan LLM.
+
+</Latihan>
+
+</Section>
+
+<Section id="ringkasan" kicker="Penutup" title="Ringkasan, kesalahan umum, dan cek pemahaman" short="Ringkasan">
+
+<Intinya>Teks dipecah menjadi token, diubah menjadi embedding, lalu diproses tumpukan blok Transformer. Di setiap blok, attention membiarkan token saling bertukar informasi dan FFN mengolahnya, dengan LayerNorm dan residual menjaga stabilitas. Model dilatih menebak token berikutnya, dan strategi decoding mengubah probabilitasnya menjadi teks.</Intinya>
+
+### Satu tabel untuk diingat
+
+| Konsep | Satu kalimat | Akan muncul lagi di |
+| --- | --- | --- |
+| Tokenisasi BPE | Gabungkan pasangan yang paling sering muncul | Biaya API dan batas konteks (Modul 6) |
+| Embedding | Tabel lookup berisi vektor yang dipelajari | Vector search dan RAG (Modul 6) |
+| Attention | softmax(QKᵀ/√d)V: cari yang relevan, ambil campurannya | Semua LLM |
+| Skala √d | Mencegah softmax jenuh | Stabilitas training |
+| Causal mask | Token tidak boleh melihat masa depan | GPT dan model generatif |
+| Multi-head | Banyak pola perhatian sekaligus | Interpretabilitas model |
+| Positional encoding | Attention buta urutan, jadi posisi harus disuntikkan | RoPE dan konteks panjang |
+| Blok Transformer | x + Attn(LN(x)), lalu x + FFN(LN(x)) | Arsitektur LLM, LoRA (Modul 8) |
+| Next-token prediction | Teks menjadi label untuk dirinya sendiri | Pretraining dan fine-tuning (Modul 8) |
+| Temperature, top-k, top-p | Mengatur keseimbangan aman lawan kreatif | Prompting dan agents (Modul 6–7) |
+
+### Kesalahan umum
+
+- **Mengira LLM membaca huruf atau kata.** Model membaca token, dan banyak keanehan berasal dari sana.
+- **Lupa causal mask saat membuat model generatif.** Loss turun sangat cepat karena model “mencontek” masa depan, lalu gagal total saat generate.
+- **Mengira attention memahami urutan dengan sendirinya.** Tanpa positional encoding, urutan kata hilang.
+- **Memakai temperature tinggi untuk tugas faktual atau JSON.** Hasilnya tidak konsisten dan formatnya mudah rusak.
+- **Menganggap output yang lancar pasti benar.** Kelancaran berasal dari probabilitas, bukan verifikasi fakta.
+
+### Cek pemahaman (gaya pertanyaan interview)
+
+<Latihan title="Pertanyaan">
+
+1. Jelaskan self-attention dengan analogi, lalu tulis rumusnya.
+2. Kenapa skor attention dibagi √d_k?
+3. Apa beda BERT dan GPT, dan kapan memakai masing-masing?
+4. Kenapa Transformer menggantikan RNN?
+5. Apa itu KV cache, dan kenapa ia penting saat inferensi?
+
+<Jawaban>
+
+1. Seperti mencari buku di perpustakaan: query adalah pertanyaanmu, key adalah label di punggung buku, value adalah isinya. Setiap token membandingkan query-nya dengan semua key, mengubah skornya menjadi bobot dengan softmax, lalu mengambil rata-rata berbobot dari semua value. Rumusnya Attention(Q, K, V) = softmax(QKᵀ / √d_k) V.
+2. Dot product vektor berdimensi d punya variance yang tumbuh sebanding d. Tanpa pembagian, skor menjadi sangat besar, softmax jenuh (satu token mendapat hampir seluruh bobot), dan gradiennya hampir nol. Pembagian √d_k mengembalikan skala skor ke sekitar 1.
+3. BERT adalah encoder dengan attention dua arah yang dilatih menebak kata tersembunyi, cocok untuk memahami teks: klasifikasi, NER, embedding untuk pencarian. GPT adalah decoder dengan causal mask yang dilatih menebak token berikutnya, cocok untuk menghasilkan teks.
+4. RNN memproses token satu per satu sehingga sulit diparalelkan, dan informasi dari token jauh memudar. Transformer memproses semua token sekaligus dan menghubungkan dua token mana pun secara langsung lewat attention, sehingga jauh lebih cepat dilatih di GPU dan lebih baik menangkap hubungan jarak jauh.
+5. Saat generate, key dan value token-token sebelumnya tidak berubah. KV cache menyimpannya sehingga setiap langkah hanya menghitung untuk token baru. Tanpa cache, setiap langkah harus memproses ulang seluruh konteks. Harganya adalah memori yang tumbuh seiring panjang konteks dan jumlah pengguna.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.akhir} />
+
+### Sebelum lanjut ke Modul 6
+
+<Checklist items={[
+  'Aku bisa menjalankan BPE manual untuk beberapa langkah merge',
+  'Aku tahu bahwa embedding lookup setara dengan one-hot dikali matriks',
+  'Aku bisa menghitung attention untuk satu query dengan tangan',
+  'Aku bisa menjelaskan fungsi √d, causal mask, multi-head, dan positional encoding',
+  'Aku bisa menggambar blok Transformer dan menghitung 124 juta parameter GPT-2 kecil',
+  'Aku tahu perbedaan greedy, temperature, top-k, dan top-p',
+  'Mini-GPT-ku sudah dilatih dan bisa menghasilkan kalimat',
+]} />
+
+**Selanjutnya, Modul 6 — LLM Engineering & RAG:** prompt engineering, structured output, function calling, embedding dan vector search, pipeline RAG lengkap, serta cara mengevaluasi aplikasi LLM.
+
+</Section>

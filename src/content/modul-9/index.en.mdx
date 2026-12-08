@@ -1,0 +1,1131 @@
+import { Section, Intinya, Analogi, Target, Latihan, Jawaban, Quiz, Checklist } from '../../components/mdx/Blocks'
+import { CodeRunner } from '../../components/mdx/Code'
+import { LifecycleLab, TrackingLab, ApiLab, BatchLab, RolloutLab, DriftLab, RetrainLab, GateLab } from '../../components/labs/modul9'
+import { QUIZ } from './quiz.en'
+
+<Section id="pengantar" kicker="Introduction" title="From a notebook to a monitored service" short="Introduction">
+
+A model that does well in a notebook is only half the job. It has to be callable by other applications, run reliably on a server, be updated without breaking the service, and be watched so you notice when its quality drops. The set of practices for all of that is called **MLOps**.
+
+This module builds one fraud detection service end to end: training with experiment tracking, storing the model with its metadata, an API with FastAPI, automated tests, drift detection, a quality gate, a Dockerfile, and a CI pipeline.
+
+| Question | Covered in |
+| --- | --- |
+| What stages does a model go through in production? | Part 1 |
+| How do you record experiments so they can be reproduced? | Part 2 |
+| How do you store and version a model? | Part 3 |
+| How is a model called through an API? | Part 4 |
+| How is a model packaged and released safely? | Part 5 |
+| How do you know a model is starting to decline? | Part 6 |
+| How do you automate testing, training, and releases? | Part 7 |
+
+### About the experiments in this module
+
+All the Python code really runs: training and tracking with MLflow, a FastAPI API with 6 tests, a latency benchmark, drift monitoring, and a quality gate. The data is synthetic transactions whose fraud patterns are designed to be explainable. The amounts are in Indonesian rupiah (Rp150 thousand is roughly US\$10). The Dockerfile and the CI configuration are written in full, but they are **not built or run**, because the environment used to create this module does not run a Docker daemon or GitHub Actions.
+
+Several labs use real results in your browser: the 300 XGBoost trees from the mini-project's `model.json` are evaluated right in your browser (matching Python), PSI is recomputed from the reference sample in `metadata.json`, and the retraining cost curves come from both models' scores on the same test data.
+
+<Target>**Goal of this module:** you can turn a model from a notebook into an API service that is tested, packaged, versioned, and monitored, with a pipeline that rejects poor-quality models.</Target>
+
+</Section>
+
+<Section id="siklus" kicker="Part 1" title="The life cycle of a model in production" short="Life cycle">
+
+<Intinya>A model in production is not a one-off project but a cycle: data → training → evaluation → registry → deploy → monitoring, then back to data when the world changes. Most ML failures in production are silent: no errors, just predictions that slowly get worse.</Intinya>
+
+<LifecycleLab />
+
+<Analogi title="A restaurant, not a recipe">Making a great recipe once in your home kitchen is like training a model in a notebook. Running a restaurant means delivering the same taste every day to hundreds of customers, recording the recipe and ingredients of every dish, checking the quality of incoming ingredients, and adjusting the menu as customers' tastes change.</Analogi>
+
+### Problems you cannot see in a notebook
+
+| Problem | Example | Prevention |
+| --- | --- | --- |
+| Results cannot be reproduced | "Last week's model had an AUC of 0.85, now it's 0.82. Why?" | Experiment tracking, data and code versions (Part 2) |
+| Training-serving skew | Features are computed differently in training and in the API | One feature code path for both, plus tests (Parts 4 and 7) |
+| Unexpected input | Hour = 27, a negative amount, a missing field | Schema validation at the API's front door (Part 4) |
+| A damaging release | A worse new model goes straight to every user | A quality gate, canary, rollback (Parts 5 and 7) |
+| A model that ages silently | Fraud patterns change, recall slowly drops | Drift and performance monitoring (Part 6) |
+
+<Latihan>
+
+1. Your churn model gets an AUC of 0.90 in the notebook, but in production it does much worse from day one. Name two possible causes.
+2. Why are ML model failures often called "silent"?
+
+<Jawaban>
+
+1. For example: training-serving skew (production features computed in a different way or from a different data source), data leakage during training that made the 0.90 AUC too optimistic (Module 3), or a different distribution between training and production data.
+2. Because the model keeps returning numbers that look reasonable. There is no exception and no crashed server. The drop in quality only shows up if you actively measure the input distribution, the output distribution, and performance against labels that arrive later.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.siklus} />
+
+</Section>
+
+<Section id="tracking" kicker="Part 2" title="Experiment tracking and reproducibility" short="Experiment tracking">
+
+<Intinya>Every experiment must be recorded: its parameters, metrics, data version, code version, and artifacts. Without a record, you cannot answer "what was this model built with?", and you cannot reproduce your best result.</Intinya>
+
+<Analogi title="A lab notebook">Scientists record every experiment: the materials, quantities, temperature, and results, including the failures. Without that, a successful discovery cannot be repeated. Experiment tracking is the lab notebook for ML.</Analogi>
+
+### Recording with MLflow
+
+```python
+mlflow.set_experiment("fraud-detection")
+for params in candidates:
+    with mlflow.start_run(run_name=f"xgb_d{params['max_depth']}"):
+        model = XGBClassifier(**params, random_state=0, eval_metric="aucpr").fit(X_tr, y_tr)
+        p = model.predict_proba(X_va)[:, 1]
+        metrics = {"pr_auc": average_precision_score(y_va, p), "roc_auc": roc_auc_score(y_va, p)}
+        mlflow.log_params({**params, "data_hash": data_hash})
+        mlflow.log_metrics(metrics)
+```
+
+After three experiments, every run can be searched and compared:
+
+```python
+df = mlflow.search_runs(experiment_names=["fraud-detection"], order_by=["metrics.pr_auc DESC"])
+cols = {"tags.mlflow.runName": "run", "params.max_depth": "depth", "params.learning_rate": "lr",
+        "metrics.pr_auc": "pr_auc", "metrics.roc_auc": "roc_auc", "metrics.threshold": "threshold"}
+print(df[list(cols)].rename(columns=cols).round(3).to_string(index=False))
+```
+
+```text
+   run depth   lr  pr_auc  roc_auc  threshold
+xgb_d3     3  0.1   0.134    0.849       0.04
+xgb_d5     5 0.05   0.115    0.844       0.02
+xgb_d8     8  0.1   0.088    0.801       0.01
+```
+
+The shallowest model is actually the best, and the deepest is the worst because it overfits (Module 3). Records like these stop decisions from being made on memory or gut feeling.
+
+Technical note: recent MLflow versions recommend a database backend such as SQLite for storing records. The mini-project uses file-based storage so it is easy to try.
+
+<TrackingLab />
+
+### What you must record
+
+| Category | Example |
+| --- | --- |
+| Parameters | max_depth, learning_rate, n_estimators |
+| Metrics | PR-AUC, ROC-AUC, threshold, cost |
+| Data version | A hash of the training data (`5f12a46cbc8e` in the mini-project), or a version from DVC |
+| Code version | The Git commit |
+| Environment | Library versions (`pip freeze`) |
+| Artifacts | The model file, evaluation charts, the feature list |
+
+### Data versions
+
+Code is versioned with Git, but data is too large for Git (Module 2). The usual options:
+
+- **A data hash:** a fingerprint of the data's contents. If a single row changes, the hash changes. The simplest way to know whether two models were trained on the same data.
+- **DVC** and similar tools store data in cloud storage, while Git stores only a "pointer" to the data version.
+- **Dated table snapshots** in a data warehouse.
+
+<Latihan>
+
+1. A colleague says "yesterday's model was better" but cannot remember its parameters. What information should be available to reproduce it?
+2. Why is a data hash useful even though the data itself is not stored in Git?
+
+<Jawaban>
+
+1. The model's parameters, the data version or hash, the code commit, library versions, the seed, and its metrics. With experiment tracking, all of this is recorded automatically for every run.
+2. The hash proves whether two models were trained on **exactly the same** data. If the metrics change but the data hash is the same, the cause is in the code or parameters. If the hashes differ, the data changed.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.tracking} />
+
+</Section>
+
+<Section id="registry" kicker="Part 3" title="Packaging and the model registry" short="Registry">
+
+<Intinya>A model ready for release is not just a weights file. It is a package containing the model file, the feature list, the threshold, the metrics, the data version, and the model's own version. A model registry stores these packages and records which one is currently in production.</Intinya>
+
+### What the mini-project's model package contains
+
+```python
+model.save_model(MODEL_DIR / "model.json")
+metadata = {
+    "version": version, "features": FEATURES, "params": params, "data_hash": data_hash,
+    "val_metrics": {k: round(float(v), 4) for k, v in metrics.items()},
+    "threshold": metrics["threshold"],
+    "feature_reference": {f: X_tr[f].tolist()[:5000] for f in FEATURES},   # a sample for drift monitoring
+}
+```
+
+The contents of `metadata.json` (without the reference sample):
+
+```text
+{'version': '20261208-073250', 'features': ['amount', 'hour', 'distance_km', 'account_age_days', 'txn_24h', 'new_device', 'foreign_country'],
+ 'params': {'max_depth': 3, 'learning_rate': 0.1, 'n_estimators': 300}, 'data_hash': '5f12a46cbc8e',
+ 'val_metrics': {'pr_auc': 0.1342, 'roc_auc': 0.8491, 'threshold': 0.04, 'val_cost': 117040000.0}, 'threshold': 0.04}
+```
+
+Each item has a job: the **features** guarantee the API sends columns in the same order as in training, the **threshold** travels with its model, and the **feature reference** is used to detect drift (Part 6).
+
+The threshold is chosen with the costs from Module 3: a missed fraud costs Rp1 million, a manual review Rp20 thousand. On validation data of 15,000 transactions with 224 frauds, letting every transaction through would cost Rp224 million. With this model and a threshold of 0.04, the cost is Rp117 million.
+
+### Model storage formats
+
+| Format | For | Notes |
+| --- | --- | --- |
+| The library's own format (for example XGBoost `.json`) | Single-library models | Safe and portable across versions |
+| pickle or joblib | Any Python object | **Never load a pickle file from an untrusted source**, because it can run malicious code |
+| ONNX | Across frameworks and languages | Good for fast inference outside Python |
+| safetensors | Neural network weights | Safe (no code execution) and fast to load |
+
+XGBoost's JSON format can also be read from other languages. The lab in Part 4 uses the same `model.json`, converted to a compact format and evaluated with JavaScript.
+
+### The model registry
+
+A registry is the "official warehouse" for models. Each version is stored with its metadata and status, for example *staging* (being tested), *production* (in use), or *archived* (retired). If a new model has problems, rolling back means setting the *production* status back to the previous version. MLflow, cloud platforms, and many other tools provide this.
+
+Give every model a **model card**: the model's purpose, its training data, metrics per segment, known limitations, and who owns it.
+
+<Latihan>
+
+1. Why is the threshold stored with the model rather than written straight into the API code?
+2. Why is loading a pickle file from the internet dangerous?
+
+<Jawaban>
+
+1. The optimal threshold depends on the model, because every model's score distribution is different (Module 3). If the model is replaced but the threshold in the code stays the same, the review or pass decisions can go haywire. Storing it in the metadata makes sure the two always travel together.
+2. A pickle file can contain instructions to run any Python code when it is loaded. A file from an untrusted source could steal data or damage the system. Use formats that hold only data, such as the library's own JSON, ONNX, or safetensors.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.registry} />
+
+</Section>
+
+<Section id="serving" kicker="Part 4" title="Serving with FastAPI" short="FastAPI">
+
+<Intinya>Other applications use a model through an API. FastAPI validates every input with Pydantic before it touches the model, loads the model once when the app starts, and provides endpoints for a health check, single predictions, and batch predictions.</Intinya>
+
+### Three ways to serve predictions
+
+| Pattern | How it works | Example |
+| --- | --- | --- |
+| Online (real-time) | The API answers each request in milliseconds | A fraud check at payment time |
+| Batch | Predictions for lots of data at once, on a schedule | A churn score for every customer each night |
+| Streaming | Processes a continuous flow of events | Anomaly detection on a log stream |
+
+### The core of the API
+
+```python
+class Transaction(BaseModel):
+    amount: float = Field(gt=0, le=1_000_000_000, description="Amount in rupiah")
+    hour: int = Field(ge=0, le=23)
+    distance_km: float = Field(ge=0, le=20_000)
+    account_age_days: int = Field(ge=0)
+    txn_24h: int = Field(ge=0, le=1_000)
+    new_device: bool
+    foreign_country: bool
+
+
+@app.post("/predict", response_model=Prediction)
+def predict(transaction: Transaction) -> Prediction:
+    return _predict([transaction])[0]
+```
+
+The full code, including model loading and a latency-logging middleware, is in the mini-project. Example responses:
+
+```text
+{'fraud_probability': 0.0012, 'decision': 'pass', 'model_version': '20261208-073250'}
+{'fraud_probability': 0.9918, 'decision': 'review', 'model_version': '20261208-073250'}
+```
+
+The first transaction is ordinary (Rp150 thousand, midday, an old account). The second is suspicious (Rp9.5 million, 2 a.m., a 3-day-old account, a new device, a different country). Every response includes the **model version**, so every decision can be traced back to the model that made it.
+
+<ApiLab />
+
+### Validation protects the model
+
+A request with `"hour": 27` is rejected before the model is called:
+
+```text
+422 Input should be less than or equal to 23 ['body', 'hour']
+```
+
+Without validation, the model would still produce a number for hour 27, one that looks reasonable but means nothing. This kind of mistake is a silent failure. You can try the validation without FastAPI:
+
+<CodeRunner title="validate.py" code={String.raw`
+"""Input validation with Pydantic, exactly as in app.py, without FastAPI."""
+from pydantic import BaseModel, Field, ValidationError
+
+
+class Transaction(BaseModel):
+    amount: float = Field(gt=0, le=1_000_000_000)
+    hour: int = Field(ge=0, le=23)
+    distance_km: float = Field(ge=0, le=20_000)
+    account_age_days: int = Field(ge=0)
+    txn_24h: int = Field(ge=0, le=1_000)
+    new_device: bool
+    foreign_country: bool
+
+
+NORMAL = {"amount": 150000, "hour": 14, "distance_km": 3.2, "account_age_days": 800,
+          "txn_24h": 2, "new_device": False, "foreign_country": False}
+
+for name, data in [("valid", NORMAL), ("hour 27", {**NORMAL, "hour": 27}),
+                   ("negative amount", {**NORMAL, "amount": -50000}),
+                   ("missing field", {k: v for k, v in NORMAL.items() if k != "amount"})]:
+    try:
+        Transaction(**data)
+        print(f"{name:16s} -> accepted")
+    except ValidationError as e:
+        err = e.errors()[0]
+        print(f"{name:16s} -> rejected: {err['loc'][0]}: {err['msg']}")
+`} />
+
+```text
+valid            -> accepted
+hour 27          -> rejected: hour: Input should be less than or equal to 23
+negative amount  -> rejected: amount: Input should be greater than 0
+missing field    -> rejected: amount: Field required
+```
+
+### Testing the API with TestClient
+
+```python
+client = TestClient(app)
+
+def test_invalid_input_rejected():
+    r = client.post("/predict", json={**NORMAL, "hour": 27})
+    assert r.status_code == 422
+
+def test_batch_matches_single():
+    single = [client.post("/predict", json=t).json() for t in (NORMAL, SUSPICIOUS)]
+    batch = client.post("/predict/batch", json=[NORMAL, SUSPICIOUS]).json()
+    assert single == batch
+```
+
+```text
+6 passed in 1.02s
+```
+
+The last test matters: the single and batch endpoints must give identical results. If they do not, there are two different code paths, the seed of training-serving skew.
+
+### Batching: sharing the overhead
+
+Measured with TestClient on the machine used to build the module:
+
+```text
+single 4.20 ms/transaction | batch of 100: 0.060 ms/transaction | 70x
+```
+
+Every request has a fixed cost: parsing HTTP, validation, building a DataFrame, and calling the model. In a batch of 100 transactions, that cost is split 100 ways, making each transaction 70 times cheaper. For overnight predictions on millions of customers, use batch. For decisions at payment time, use online, and watch the latency.
+
+<BatchLab />
+
+### Important practices
+
+- **Load the model once** when the app starts, not on every request
+- **A `/health` endpoint** for the load balancer and orchestrator, so a server in trouble stops receiving traffic
+- **Log every prediction** (input, output, model version, time) for monitoring and audits, with care for privacy
+- **Run several workers** (`uvicorn --workers 2`) because an XGBoost model in Python is CPU-bound
+
+<Latihan>
+
+1. Why is loading the model inside the `predict` function a bad idea?
+2. A user sends `"amount": -50000`. What happens in this API, and why is that good?
+3. When do you choose batch over online?
+
+<Jawaban>
+
+1. Every request would have to read the model file from disk and rebuild it in memory, so latency rises sharply and CPU is wasted. The model only needs to be loaded once when the app starts, then shared by every request.
+2. Pydantic rejects it with status 422 because `amount` must be greater than 0. The model never receives an impossible input, and the caller knows right away which field is wrong.
+3. When predictions are not needed instantly and there is a lot of data, for example risk scores for every customer each night or weekly recommendations. Batch is far more efficient and easier to monitor.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.serving} />
+
+</Section>
+
+<Section id="docker" kicker="Part 5" title="Docker and deployment strategies" short="Docker & releases">
+
+<Intinya>Docker wraps the code, libraries, and model into one image that runs exactly the same on a laptop or a server. When releasing a new model, do not replace the old one for every user at once. Release gradually, so problems surface before they do much damage.</Intinya>
+
+<Analogi title="Shipping containers">Before standard containers, every ship and port handled cargo differently. Containers let the same goods move from ship to truck to train without being unpacked. A Docker image does the same for applications: "it works on my laptop" also means it works on the server.</Analogi>
+
+### The mini-project's Dockerfile
+
+Written in full, but not built in the environment used to create this module.
+
+```dockerfile
+# ---- stage 1: install dependencies in a separate image ----
+FROM python:3.12-slim AS builder
+WORKDIR /app
+COPY pyproject.toml .
+RUN pip install --no-cache-dir --prefix=/install "fastapi>=0.110" "uvicorn>=0.29" "xgboost>=2.0" "pandas>=2.0"
+
+# ---- stage 2: a slim final image ----
+FROM python:3.12-slim
+WORKDIR /app
+COPY --from=builder /install /usr/local
+COPY src/ src/
+COPY models/model.json models/metadata.json models/
+ENV PYTHONPATH=/app/src PYTHONUNBUFFERED=1
+RUN useradd --create-home appuser
+USER appuser
+EXPOSE 8000
+HEALTHCHECK CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+CMD ["uvicorn", "fraud.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+```
+
+| Line | Why |
+| --- | --- |
+| `python:3.12-slim` | A small base image, so it downloads faster and has fewer security holes |
+| Two stages (*multi-stage*) | Build tools do not end up in the final image |
+| `COPY models/...` | The model and metadata are frozen into the image, so the code version and model version always match |
+| `useradd` and `USER appuser` | The app does not run as root, which limits the damage from an attack |
+| `HEALTHCHECK` | The orchestrator knows when a container is in trouble and needs replacing |
+| `.dockerignore` | Experiment data, tests, and Git files stay out of the image |
+
+Commands to try it on your own computer:
+
+```bash
+docker build -t fraud-service:latest .
+docker run -p 8000:8000 fraud-service:latest
+curl http://localhost:8000/health
+```
+
+### Strategies for releasing a new model
+
+| Strategy | How it works | Strengths | Risks |
+| --- | --- | --- | --- |
+| Replace directly | All traffic moves to the new model at once | Simple | If it is bad, every user is affected |
+| Blue-green | Two complete environments; traffic switches at once and can be switched back instantly | Very fast rollback | Needs twice the resources |
+| Canary | The new model serves a small share of traffic (say 5%), then is ramped up gradually | Problems surface with little impact | Needs per-version monitoring |
+| Shadow | The new model gets a copy of traffic, but its decisions are not used | A real test with no risk to users | Double the compute cost |
+| A/B test | Two models serve different user groups to be compared statistically | Measures business impact | Takes time and experiment design |
+
+<RolloutLab />
+
+For fraud models, **shadow then canary** is a common order: first show that the new model is not worse on real traffic, then hand over decisions gradually.
+
+<Latihan>
+
+1. Why should the model file be inside the image rather than downloaded when the container starts?
+2. A new fraud model is about to be released. Why is a shadow deployment a good first step?
+
+<Jawaban>
+
+1. So every image is an unchanging package: the code version and model version are guaranteed to match, the container can start without depending on other services, and rolling back means just running the old image. For very large models, downloading from the registry at startup is more practical, as long as the version is pinned.
+2. The new model scores real transactions, but its decisions are not used yet, so no buyer is wrongly blocked. You can compare scores, review shares, latency, and eventually fraud labels before trusting the new model with decisions.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.docker} />
+
+</Section>
+
+<Section id="monitoring" kicker="Part 6" title="Monitoring and drift" short="Monitoring">
+
+<Intinya>The world changes, and a model does not change with it on its own. Watch three things: the input distribution (data drift), the output distribution and operational metrics (prediction drift), and real performance once labels are available. When change is detected, the model is retrained on recent data.</Intinya>
+
+### Three kinds of change
+
+| Kind | What changes | Example |
+| --- | --- | --- |
+| Data drift | The input distribution, P(X) | Prices go up, so the average transaction amount grows |
+| Concept drift | The relationship between input and target, P(y ∣ X) | Fraudsters change tactics: a new device is no longer suspicious, a distant location now is |
+| Prediction drift | The model's output distribution | The share of transactions sent to manual review suddenly jumps |
+
+<Analogi title="A doctor">A doctor who learned from patients 10 years ago. **Data drift**: today's patients are older on average. **Concept drift**: a new disease appears whose symptoms look like an old one but needs different treatment.</Analogi>
+
+### Measuring drift with PSI
+
+The **Population Stability Index** compares the share of data in each range (bin) between the reference data (training) and the current data:
+
+$$
+\text{PSI} = \sum_{i} (s_i - r_i) \ln\frac{s_i}{r_i}
+$$
+
+A common guide: **PSI < 0.1** is stable, **0.1–0.2** needs watching, **> 0.2** is significant drift. The Kolmogorov–Smirnov (KS) test can complement it. Be careful: with very large amounts of data, the KS test flags even the tiniest difference as significant, so PSI is more practical as an indicator of how big the change is.
+
+<CodeRunner title="psi.py" code={String.raw`
+"""PSI with NumPy: compare week-1 and week-8 transaction amounts against the reference data."""
+import numpy as np
+
+
+def psi(reference, current, bins=10):
+    if len(np.unique(reference)) <= 2:                       # binary feature
+        edges = np.array([-0.5, 0.5, 1.5])
+    else:
+        edges = np.unique(np.quantile(reference, np.linspace(0, 1, bins + 1)))
+        edges[0], edges[-1] = -np.inf, np.inf
+    r = np.histogram(reference, edges)[0] / len(reference)
+    s = np.histogram(current, edges)[0] / len(current)
+    r, s = np.clip(r, 1e-4, None), np.clip(s, 1e-4, None)
+    return float(np.sum((s - r) * np.log(s / r)))
+
+
+def amount(median, n, seed):
+    return np.round(median * np.random.default_rng(seed).lognormal(0, 0.9, n), -2)
+
+
+def new_device(p, n, seed):
+    return np.random.default_rng(seed).binomial(1, p, n)
+
+
+ref_amt, ref_dev = amount(150_000, 5_000, 0), new_device(0.10, 5_000, 0)
+for name, med, p, seed in [("week 1", 150_000, 0.10, 1), ("week 8", 220_000, 0.25, 2)]:
+    pa, pd = psi(ref_amt, amount(med, 20_000, seed)), psi(ref_dev, new_device(p, 20_000, seed))
+    print(f"{name}: amount PSI {pa:.3f} | new_device PSI {pd:.3f}")
+`} />
+
+```text
+week 1: amount PSI 0.003 | new_device PSI 0.000
+week 8: amount PSI 0.183 | new_device PSI 0.177
+```
+
+The numbers differ slightly from the `monitor.py` report below, because the data here is regenerated with different seeds. The pattern is the same.
+
+<DriftLab />
+
+### Experiment: week 1 versus week 8
+
+Week-8 data is simulated after a "market shift": transaction amounts rise (median from Rp150 thousand to Rp220 thousand), the new-device share rises from 10% to 25% because of an app update, and the fraud pattern shifts.
+
+```text
+=== Week 8: after a market shift (20,000 transactions) ===
+feature              PSI  status    KS p-value
+amount             0.168  watch       6.07e-95
+hour               0.003  stable         0.766
+distance_km        0.002  stable         0.326
+account_age_days   0.001  stable          0.91
+txn_24h            0.001  stable         0.688
+new_device         0.182  watch       4.97e-86
+foreign_country    0.000  stable             1
+mean fraud score: 0.0309 | share sent to review: 16.5%
+PR-AUC (once labels arrive): 0.171
+```
+
+In week 1, every feature has a PSI below 0.005 and the review share is 7.4%. In week 8, two features enter the watch zone, and **the share of transactions sent to review jumps from 7.4% to 16.5%**. For the operations team, that means more than twice the manual review workload. Operational metrics like this are often the fastest and easiest signal to understand.
+
+### A trap: the PR-AUC that "did not change"
+
+The PR-AUC is 0.171 in both week 1 and week 8. Is the model fine? No. The fraud share in week 8 rose from about 1.5% to 3.2%, and PR-AUC depends on the share of the positive class (Module 3). The same number under two different conditions cannot be compared directly. Also measure metrics tied directly to business decisions.
+
+### Retraining: prove it with numbers
+
+On week-8 test data (3.17% fraud), the old model is compared with a model retrained on the new data (with its threshold re-chosen on separate calibration data):
+
+| Model | PR-AUC | Recall | Precision | Review share | Cost per 10 thousand transactions |
+| --- | --- | --- | --- | --- | --- |
+| No model (everything passes) | – | 0% | – | 0% | Rp317.5 million |
+| Old model | 0.171 | 59.4% | 11.4% | 16.5% | Rp158.3 million |
+| **Retrained model** | **0.270** | **85.5%** | 7.8% | 35.0% | **Rp110.6 million** |
+
+Retraining lowers the total cost by about 30%. But notice the review share rising to 35%: with a review cost of Rp20 thousand, the model chooses to review more. If the review team's capacity is limited, that constraint has to go into the threshold calculation. Decisions like this belong to the business team, and the engineer's job is to present the numbers clearly.
+
+<RetrainLab />
+
+### When to retrain?
+
+- **On a schedule**, for example monthly, which suits slow and steady change
+- **Triggered by monitoring**, for example when PSI crosses a limit or a business metric declines
+- Always through **a quality gate and a gradual release** (Parts 5 and 7), because a new model is not necessarily better
+
+Remember **label delay**: fraud labels are often only known weeks later, for example after a chargeback is reported. So watch input and output drift as an early warning while you wait for labels.
+
+<Latihan>
+
+1. The PSI for `amount` is 0.35. What do you do?
+2. Why can the review share be a faster drift signal than PR-AUC?
+3. Why doesn't data drift necessarily mean the model's performance dropped?
+
+<Jawaban>
+
+1. A PSI above 0.2 means significant drift. Investigate the cause: is the change real (inflation, a big promotion) or a bug in the data pipeline (for example, the unit switched from rupiah to thousands of rupiah)? If it is a bug, fix the pipeline. If it is real, measure its effect on performance and prepare a retrain.
+2. The review share can be computed instantly from the model's output, without waiting for labels. PR-AUC can only be computed once fraud labels are available, which can take weeks.
+3. The model may still be accurate for the new range of values, for example if the fraud pattern has not changed and the model generalizes well. Drift is a warning to investigate, not proof that the model is broken. Certainty comes from performance against labels.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.monitoring} />
+
+</Section>
+
+<Section id="cicd" kicker="Part 7" title="CI/CD and testing for ML" short="CI/CD">
+
+<Intinya>Every change to code, data, or a model must go through an automated pipeline: tests, training, a quality gate, a build, then a gradual release. Models that do not meet the minimum standard are rejected automatically, so the old model keeps serving users.</Intinya>
+
+### CI, CD, and CT
+
+- **Continuous Integration (CI):** every push or pull request runs the tests automatically
+- **Continuous Delivery/Deployment (CD):** artifacts that pass are packaged and released automatically, ideally gradually
+- **Continuous Training (CT):** automatic retraining, on a schedule or triggered by monitoring, specific to ML
+
+### The quality gate
+
+<CodeRunner title="quality_gate.py" code={String.raw`
+"""Quality gate: an empty list of failures means the model may be released."""
+LIMITS = {"pr_auc": 0.12, "roc_auc": 0.80}
+
+
+def check(metrics: dict, limits: dict = LIMITS) -> list[str]:
+    return [f"{k} = {metrics[k]:.3f} below the limit {v}" for k, v in limits.items() if metrics[k] < v]
+
+
+for name, metrics in [("xgb_d3", {"pr_auc": 0.134, "roc_auc": 0.849}),
+                      ("xgb_d8", {"pr_auc": 0.088, "roc_auc": 0.801}),
+                      ("bad model", {"pr_auc": 0.090, "roc_auc": 0.780})]:
+    failed = check(metrics)
+    print(f"{name:12s}", "PASSED (exit 0)" if not failed else f"FAILED (exit 1): {failed}")
+`} />
+
+```text
+xgb_d3       PASSED (exit 0)
+xgb_d8       FAILED (exit 1): ['pr_auc = 0.088 below the limit 0.12']
+bad model    FAILED (exit 1): ['pr_auc = 0.090 below the limit 0.12', 'roc_auc = 0.780 below the limit 0.8']
+```
+
+A non-empty list of failures makes the script exit with code 1. A non-zero exit code stops the CI pipeline, so a bad model never reaches the build step. A stronger gate also compares the new model with **the model currently in production** on the same test data, not just with fixed limits.
+
+<GateLab />
+
+### The GitHub Actions pipeline
+
+Written in full, but not run in the environment used to create this module.
+
+```yaml
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-train-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Train the model
+        run: python -m fraud.train
+        env:
+          PYTHONPATH: src
+      - name: Model quality gate
+        run: python -m fraud.quality_gate
+        env:
+          PYTHONPATH: src
+      - name: Test API
+        run: pytest -q
+```
+
+### Kinds of tests for ML systems
+
+| Kind | Checks | Example |
+| --- | --- | --- |
+| Unit test | Small functions | PSI is 0 for two identical distributions |
+| Data validation | Schema, ranges, missing values, duplicates | The `hour` column is always 0–23; no negative amounts |
+| Model quality | Metrics above the limits, no worse than the production model | The quality gate |
+| Model behavior | The direction of predictions makes sense | A suspicious transaction must score higher than a normal one |
+| API | The input and output contract | Invalid input is rejected with status 422 |
+| Load | Latency and throughput | p95 latency below 100 ms at 200 requests per second |
+
+Behavior tests like `test_suspicious_transaction_is_riskier` are very useful: they catch a model whose metrics look reasonable but whose logic is backwards, for example because the column order got swapped.
+
+<Latihan>
+
+1. Why should the quality gate also compare with the production model, not just with fixed limits?
+2. Someone accidentally changes the order of the feature columns in the API. Which test is most likely to catch it?
+
+<Jawaban>
+
+1. Fixed limits only guarantee the model is "not too bad". A new model can clear the limits and still be worse than the one in use, so releasing it would actually lower the service's quality.
+2. The behavior test (a suspicious transaction must be riskier), and a test that compares the API's prediction with the model's direct prediction for the same input. Aggregate metrics might not show the problem right away, but the direction of predictions for clear-cut examples will be wrong.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.cicd} />
+
+</Section>
+
+<Section id="proyek" kicker="Mini-project" title="An end-to-end fraud detection service" short="Mini-project">
+
+<Intinya>You will build a complete fraud detection service: synthetic data with a drift scenario, training with experiment tracking, a model package with its metadata, a FastAPI API with 6 tests, drift monitoring, a quality gate, a Dockerfile, and a CI pipeline.</Intinya>
+
+### Project structure
+
+```text
+fraud-service/
+├── pyproject.toml
+├── Dockerfile
+├── .dockerignore
+├── .gitignore
+├── .github/workflows/ci.yml
+├── src/fraud/
+│   ├── __init__.py
+│   ├── data.py            # synthetic data + drift scenario
+│   ├── train.py           # training, MLflow, save model + metadata
+│   ├── app.py             # FastAPI API
+│   ├── monitor.py         # PSI, KS test, performance
+│   └── quality_gate.py    # metric limits for CI
+├── models/                # model.json + metadata.json (created by train.py)
+└── tests/
+    └── test_app.py
+```
+
+### Code: `pyproject.toml`
+
+```toml
+[project]
+name = "fraud-service"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["fastapi>=0.110", "uvicorn>=0.29", "xgboost>=2.0", "pandas>=2.0", "scikit-learn>=1.4", "scipy>=1.11"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27", "mlflow-skinny>=2.10"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+```
+
+### Code: `data.py`
+
+```python
+"""Synthetic transaction data with explainable fraud patterns, plus a drift scenario for monitoring practice."""
+import numpy as np
+import pandas as pd
+
+FEATURES = ["amount", "hour", "distance_km", "account_age_days", "txn_24h", "new_device", "foreign_country"]
+
+
+def make_data(n: int, seed: int = 0, drift: bool = False) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    median_amount = 220_000 if drift else 150_000               # drift: prices go up
+    p_new_device = 0.25 if drift else 0.10                       # drift: an app update forces users to log in again
+    df = pd.DataFrame({
+        "amount": np.round(median_amount * rng.lognormal(0, 0.9, n), -2),
+        "hour": rng.integers(0, 24, n),
+        "distance_km": np.round(rng.exponential(5, n), 1),
+        "account_age_days": rng.exponential(400, n).astype(int),
+        "txn_24h": rng.poisson(2, n),
+        "new_device": rng.binomial(1, p_new_device, n),
+        "foreign_country": rng.binomial(1, 0.02, n),
+    })
+    night = (df["hour"] < 5).astype(float)
+    w_device = 0.6 if drift else 1.8                             # concept drift: a new device is no longer suspicious
+    w_distance = 0.12 if drift else 0.03                         # concept drift: fraudsters now use distant locations
+    logit = (-5.6 + 1.2 * np.log(df["amount"] / 150_000) + 0.8 * night + w_distance * df["distance_km"]
+             - 0.002 * df["account_age_days"] + 0.25 * df["txn_24h"] + w_device * df["new_device"]
+             + 2.5 * df["foreign_country"])
+    df["fraud"] = rng.binomial(1, 1 / (1 + np.exp(-logit)))
+    return df
+```
+
+### Code: `train.py`
+
+```python
+"""Training with experiment tracking (MLflow), picking the best model, and saving artifacts + metadata."""
+import hashlib
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
+os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")   # newer MLflow versions recommend a database backend
+import mlflow
+import numpy as np
+from sklearn.metrics import average_precision_score, roc_auc_score
+from sklearn.model_selection import train_test_split
+from xgboost import XGBClassifier
+
+from fraud.data import FEATURES, make_data
+
+ROOT = Path(__file__).resolve().parents[2]
+MODEL_DIR = ROOT / "models"
+COST_FN, COST_FP = 1_000_000, 20_000            # from Module 3: a missed fraud versus a manual review
+
+
+def cheapest_threshold(y: np.ndarray, p: np.ndarray) -> tuple[float, int]:
+    candidates = np.arange(0.01, 0.91, 0.01)
+    costs = [int(((p >= t) & (y == 0)).sum() * COST_FP + ((p < t) & (y == 1)).sum() * COST_FN) for t in candidates]
+    i = int(np.argmin(costs))
+    return float(round(candidates[i], 2)), costs[i]
+
+
+def main() -> None:
+    df = make_data(60_000, seed=0)
+    data_hash = hashlib.sha256(df.to_csv(index=False).encode()).hexdigest()[:12]
+    X_tr, X_va, y_tr, y_va = train_test_split(df[FEATURES], df["fraud"], test_size=0.25, stratify=df["fraud"], random_state=0)
+
+    mlflow.set_tracking_uri(f"file:{ROOT / 'mlruns'}")
+    mlflow.set_experiment("fraud-detection")
+    candidates = [
+        {"max_depth": 3, "learning_rate": 0.1, "n_estimators": 300},
+        {"max_depth": 5, "learning_rate": 0.05, "n_estimators": 400},
+        {"max_depth": 8, "learning_rate": 0.1, "n_estimators": 400},
+    ]
+    results = []
+    for params in candidates:
+        with mlflow.start_run(run_name=f"xgb_d{params['max_depth']}"):
+            model = XGBClassifier(**params, random_state=0, eval_metric="aucpr").fit(X_tr, y_tr)
+            p = model.predict_proba(X_va)[:, 1]
+            metrics = {"pr_auc": average_precision_score(y_va, p), "roc_auc": roc_auc_score(y_va, p)}
+            t, cost = cheapest_threshold(y_va.to_numpy(), p)
+            metrics.update(threshold=t, val_cost=cost)
+            mlflow.log_params({**params, "data_hash": data_hash})
+            mlflow.log_metrics(metrics)
+            results.append((metrics, params, model))
+            print(f"d={params['max_depth']} lr={params['learning_rate']}: PR-AUC {metrics['pr_auc']:.3f} | "
+                  f"ROC-AUC {metrics['roc_auc']:.3f} | threshold {t} | cost Rp{cost / 1e6:.1f} million")
+
+    metrics, params, model = max(results, key=lambda r: r[0]["pr_auc"])
+    version = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    MODEL_DIR.mkdir(exist_ok=True)
+    model.save_model(MODEL_DIR / "model.json")
+    metadata = {
+        "version": version, "features": FEATURES, "params": params, "data_hash": data_hash,
+        "val_metrics": {k: round(float(v), 4) for k, v in metrics.items()},
+        "threshold": metrics["threshold"],
+        "feature_reference": {f: X_tr[f].tolist()[:5000] for f in FEATURES},   # a sample for drift monitoring
+    }
+    (MODEL_DIR / "metadata.json").write_text(json.dumps(metadata))
+    print(f"\nChosen model: max_depth={params['max_depth']} | version {version} | data {data_hash}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+### Code: `app.py`
+
+```python
+"""A fraud prediction service with FastAPI: input validation, a health check, single and batch prediction."""
+import json
+import logging
+import time
+from pathlib import Path
+
+import pandas as pd
+from fastapi import FastAPI, Request
+from pydantic import BaseModel, Field
+from xgboost import XGBClassifier
+
+MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
+log = logging.getLogger("fraud-api")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+
+# ---------- load the model ONCE when the app starts, not on every request ----------
+META = json.loads((MODEL_DIR / "metadata.json").read_text())
+MODEL = XGBClassifier()
+MODEL.load_model(MODEL_DIR / "model.json")
+FEATURES = META["features"]
+
+
+class Transaction(BaseModel):
+    amount: float = Field(gt=0, le=1_000_000_000, description="Amount in rupiah")
+    hour: int = Field(ge=0, le=23)
+    distance_km: float = Field(ge=0, le=20_000)
+    account_age_days: int = Field(ge=0)
+    txn_24h: int = Field(ge=0, le=1_000)
+    new_device: bool
+    foreign_country: bool
+
+
+class Prediction(BaseModel):
+    fraud_probability: float
+    decision: str
+    model_version: str
+
+
+app = FastAPI(title="Fraud Detection Service", version=META["version"])
+
+
+@app.middleware("http")
+async def log_latency(request: Request, call_next):
+    t0 = time.perf_counter()
+    response = await call_next(request)
+    log.info("%s %s %d %.1fms", request.method, request.url.path, response.status_code, (time.perf_counter() - t0) * 1000)
+    return response
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"status": "ok", "model_version": META["version"]}
+
+
+def _predict(items: list[Transaction]) -> list[Prediction]:
+    df = pd.DataFrame([t.model_dump() for t in items])[FEATURES].astype(float)
+    proba = MODEL.predict_proba(df)[:, 1]
+    return [Prediction(fraud_probability=round(float(p), 4),
+                       decision="review" if p >= META["threshold"] else "pass",
+                       model_version=META["version"]) for p in proba]
+
+
+@app.post("/predict", response_model=Prediction)
+def predict(transaction: Transaction) -> Prediction:
+    return _predict([transaction])[0]
+
+
+@app.post("/predict/batch", response_model=list[Prediction])
+def predict_batch(items: list[Transaction]) -> list[Prediction]:
+    return _predict(items)
+```
+
+### Code: `monitor.py`
+
+```python
+"""Monitoring: detect data drift with PSI and the KS test, then check performance once labels arrive."""
+import json
+from pathlib import Path
+
+import numpy as np
+from scipy.stats import ks_2samp
+from sklearn.metrics import average_precision_score
+from xgboost import XGBClassifier
+
+from fraud.data import FEATURES, make_data
+
+MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
+
+
+def psi(reference: np.ndarray, current: np.ndarray, bins: int = 10) -> float:
+    """Population Stability Index: how far the current distribution has moved from the reference."""
+    if len(np.unique(reference)) <= 2:                                   # binary feature
+        edges = np.array([-0.5, 0.5, 1.5])
+    else:
+        edges = np.unique(np.quantile(reference, np.linspace(0, 1, bins + 1)))
+        edges[0], edges[-1] = -np.inf, np.inf
+    r = np.histogram(reference, edges)[0] / len(reference)
+    s = np.histogram(current, edges)[0] / len(current)
+    r, s = np.clip(r, 1e-4, None), np.clip(s, 1e-4, None)
+    return float(np.sum((s - r) * np.log(s / r)))
+
+
+def status(value: float) -> str:
+    return "stable" if value < 0.1 else ("watch" if value < 0.2 else "DRIFT")
+
+
+def report(name: str, df, meta: dict, model: XGBClassifier) -> None:
+    print(f"\n=== {name} ({len(df):,} transactions) ===")
+    print(f"{'feature':16s} {'PSI':>7s}  {'status':8s} {'KS p-value':>11s}")
+    for f in FEATURES:
+        ref = np.array(meta["feature_reference"][f])
+        value = psi(ref, df[f].to_numpy())
+        p = ks_2samp(ref, df[f].to_numpy()).pvalue
+        print(f"{f:16s} {value:7.3f}  {status(value):8s} {p:11.3g}")
+    proba = model.predict_proba(df[FEATURES].astype(float))[:, 1]
+    print(f"mean fraud score: {proba.mean():.4f} | share sent to review: {(proba >= meta['threshold']).mean():.1%}")
+    print(f"PR-AUC (once labels arrive): {average_precision_score(df['fraud'], proba):.3f}")
+
+
+if __name__ == "__main__":
+    meta = json.loads((MODEL_DIR / "metadata.json").read_text())
+    model = XGBClassifier()
+    model.load_model(MODEL_DIR / "model.json")
+    print(f"Model version {meta['version']} | validation PR-AUC at training time: {meta['val_metrics']['pr_auc']:.3f}")
+    report("Week 1: normal conditions", make_data(20_000, seed=2), meta, model)
+    report("Week 8: after a market shift", make_data(20_000, seed=3, drift=True), meta, model)
+```
+
+### Code: `quality_gate.py`
+
+```python
+"""Quality gate: a new model may only be released if its metrics clear the minimum thresholds."""
+import json
+import sys
+from pathlib import Path
+
+LIMITS = {"pr_auc": 0.12, "roc_auc": 0.80}
+MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
+
+
+def check(metrics: dict, limits: dict = LIMITS) -> list[str]:
+    return [f"{k} = {metrics[k]:.3f} below the limit {v}" for k, v in limits.items() if metrics[k] < v]
+
+
+if __name__ == "__main__":
+    metrics = json.loads((MODEL_DIR / "metadata.json").read_text())["val_metrics"]
+    failed = check(metrics)
+    for k in LIMITS:
+        print(f"{k}: {metrics[k]:.3f} (limit {LIMITS[k]})")
+    if failed:
+        print("FAILED:", "; ".join(failed))
+        sys.exit(1)                     # a non-zero exit code stops the CI pipeline
+    print("PASSED: the model may be released")
+```
+
+### Code: `test_app.py`
+
+```python
+from fastapi.testclient import TestClient
+
+from fraud.app import app
+
+client = TestClient(app)
+NORMAL = {"amount": 150000, "hour": 14, "distance_km": 3.2, "account_age_days": 800,
+          "txn_24h": 2, "new_device": False, "foreign_country": False}
+SUSPICIOUS = {"amount": 9500000, "hour": 2, "distance_km": 40, "account_age_days": 3,
+              "txn_24h": 12, "new_device": True, "foreign_country": True}
+
+
+def test_health():
+    r = client.get("/health")
+    assert r.status_code == 200 and r.json()["status"] == "ok"
+
+
+def test_valid_prediction():
+    r = client.post("/predict", json=NORMAL)
+    assert r.status_code == 200
+    body = r.json()
+    assert 0 <= body["fraud_probability"] <= 1
+    assert body["decision"] in {"pass", "review"}
+
+
+def test_suspicious_transaction_is_riskier():
+    normal = client.post("/predict", json=NORMAL).json()["fraud_probability"]
+    odd = client.post("/predict", json=SUSPICIOUS).json()["fraud_probability"]
+    assert odd > normal
+
+
+def test_invalid_input_rejected():
+    r = client.post("/predict", json={**NORMAL, "hour": 27})
+    assert r.status_code == 422                        # Pydantic validation; the model is never called
+
+
+def test_missing_field_rejected():
+    r = client.post("/predict", json={k: v for k, v in NORMAL.items() if k != "amount"})
+    assert r.status_code == 422
+
+
+def test_batch_matches_single():
+    single = [client.post("/predict", json=t).json() for t in (NORMAL, SUSPICIOUS)]
+    batch = client.post("/predict/batch", json=[NORMAL, SUSPICIOUS]).json()
+    assert single == batch
+```
+
+### Running the project
+
+```bash
+pip install -e ".[dev]"
+export PYTHONPATH=src
+python -m fraud.train          # train and save the model
+python -m fraud.quality_gate   # check quality
+pytest -q                      # test the API
+python -m fraud.monitor        # drift report
+uvicorn fraud.app:app --reload # run the API, open http://localhost:8000/docs
+```
+
+### Output of `train.py`
+
+```text
+d=3 lr=0.1: PR-AUC 0.134 | ROC-AUC 0.849 | threshold 0.04 | cost Rp117.0 million
+d=5 lr=0.05: PR-AUC 0.115 | ROC-AUC 0.844 | threshold 0.02 | cost Rp119.4 million
+d=8 lr=0.1: PR-AUC 0.088 | ROC-AUC 0.801 | threshold 0.01 | cost Rp145.3 million
+
+Chosen model: max_depth=3 | version 20261208-073250 | data 5f12a46cbc8e
+```
+
+The model version is the training time, so it will differ when you run it. The metrics will be the same because every seed is fixed.
+
+### How to read the results
+
+- **Every model can be traced.** The version, data hash, parameters, metrics, and threshold are stored with the model, and every API response names its version.
+- **The API rejects impossible input** before the model is called, and the six tests make sure this behavior holds every time the code changes.
+- **Monitoring catches change before labels arrive.** The jump in the review share from 7.4% to 16.5% and two features in the PSI watch zone are already visible in week 8.
+- **Retraining is shown to pay off**, with the cost per 10 thousand transactions falling from Rp158.3 million to Rp110.6 million. But the release decision still has to consider the review team's capacity.
+- **FastAPI automatically builds interactive documentation** at `/docs`, so other teams can try the API right away without reading the code.
+
+<Latihan title="Challenges (pick at least two)">
+
+1. Build and run the Docker image on your computer, then call `/predict` with `curl`.
+2. Log every prediction to a JSON Lines file, then make `monitor.py` read from that log instead of simulated data.
+3. Change the quality gate so a new model must also beat the production model on the same test data.
+4. Add data validation before training: reject data with missing values, hours outside 0–23, or non-positive amounts.
+5. Implement a simple shadow deployment: the API calls two models, returns the old model's decision, and logs both scores.
+
+Keep it on GitHub with a README that explains the architecture and how to run it. This project shows that you can take a model all the way to production, a skill in high demand for ML engineering internships.
+
+</Latihan>
+
+</Section>
+
+<Section id="ringkasan" kicker="Wrap-up" title="Summary, common mistakes, and a self-check" short="Summary">
+
+<Intinya>MLOps keeps models reproducible, callable, safely released, and monitored. Record every experiment, package the model with its metadata, validate every input, release gradually through a quality gate, and watch drift and business metrics so you know when the model needs retraining.</Intinya>
+
+### One table to remember
+
+| Concept | In one sentence | Comes up again in |
+| --- | --- | --- |
+| Model life cycle | Data, training, evaluation, registry, deploy, monitoring, repeat | Every ML project in production |
+| Experiment tracking | Parameters, metrics, data and code versions for every run | Research and tuning |
+| Model metadata | Features, threshold, version, and reference travel with the model | Registry, audits |
+| FastAPI + Pydantic | Validate input before it touches the model | Every ML and LLM service |
+| Batch versus online | Throughput versus latency | System design (Module 10) |
+| Multi-stage Docker | A small, non-root image with a health check | Deployment anywhere |
+| Canary and shadow | Gradual release, testing on real traffic | Releasing models and LLM prompts |
+| PSI | A measure of distribution shift; > 0.2 means drift | Data monitoring |
+| Operational metrics | Review share and latency as fast signals | Business monitoring |
+| Quality gate | A bad model stops in CI | CI/CD/CT |
+
+### Common mistakes
+
+- **Not recording experiments**, so the best result cannot be reproduced.
+- **Writing the threshold and feature list straight into the API code**, separate from the model.
+- **Loading the model on every request.**
+- **Releasing a new model straight to every user** without shadow or canary.
+- **Monitoring only the servers** (CPU, 500 errors) without monitoring the data and predictions.
+- **Comparing metrics across two periods** without accounting for a change in class share.
+
+### Self-check (interview-style questions)
+
+<Latihan title="Questions">
+
+1. How do you take a model from a notebook to production?
+2. What is training-serving skew, and how do you prevent it?
+3. Explain the difference between data drift and concept drift, and how to detect each.
+4. How do you release a new version of a fraud model safely?
+5. What do you put in a CI pipeline for an ML project?
+
+<Jawaban>
+
+1. Move the logic into a tested package (Module 2), record experiments and choose the model with the right metric, store the model with its metadata (features, threshold, version, data hash), serve it through an API with input validation, package it in a Docker image, release it through a CI/CD pipeline with a quality gate and a gradual rollout, then monitor drift, performance, and business metrics.
+2. A difference between how features are computed or data is processed in training and in serving, so the model receives input different from what it learned. Prevent it with one shared feature code path for both, storing the feature list and order with the model, tests that compare the API's output with the model's direct output, and monitoring of the input distribution.
+3. Data drift is a change in the input distribution, P(X), detected with PSI or statistical tests against the reference data, without needing labels. Concept drift is a change in the relationship between input and target, P(y ∣ X). Concept drift only really shows up in performance against labels, with operational metrics such as the review share as an early warning.
+4. Train and evaluate on recent data, pass a quality gate that also compares with the production model, run it first in shadow mode to compare scores and review shares on real traffic, then canary it to a small share of traffic with per-version monitoring, and ramp up gradually. Keep a fast rollback to the previous version ready.
+5. Unit tests, data validation, training (or evaluating a candidate model), a quality gate based on metrics and a comparison with the production model, model behavior tests, API contract tests, then building the image. For deployment, add a gradual release and post-release metric checks.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.akhir} />
+
+### Before moving on to Module 10
+
+<Checklist items={[
+  'I can draw the model life cycle and name the failure at each stage',
+  'I can record and compare experiments with MLflow',
+  'I can store a model with complete metadata',
+  'I can build a FastAPI API with validation, a health check, and tests',
+  'I can explain a Dockerfile and the canary and shadow release strategies',
+  'I can compute PSI and read a drift report',
+  'I can write a quality gate and a CI pipeline for an ML project',
+]} />
+
+**Next up, Module 10 — Capstone & AI System Design:** designing end-to-end AI systems, architecture trade-offs, evaluation, responsible AI, and AI engineer interview practice.
+
+</Section>

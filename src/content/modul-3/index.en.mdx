@@ -1,0 +1,876 @@
+import { Section, Intinya, Analogi, Target, Latihan, Jawaban, Cek, Quiz, Checklist } from '../../components/mdx/Blocks'
+import { CodeRunner } from '../../components/mdx/Code'
+import { BiasVarianceLab, RegularizationLab, KFoldLab, LeakageLab, ThresholdLab, GiniLab, TreeGrowLab, BoostingLab, XgbLeafLab, ShapLab } from '../../components/labs/modul3'
+import { QUIZ } from './quiz.en'
+
+<Section id="pengantar" kicker="Introduction" title="Taking apart why classic models work" short="Introduction">
+
+XGBoost and metrics like accuracy or AUC are easy to use with a single line of code. This module takes apart **why** they work: why a model can be brilliant on training data and clueless on new data, why 99% accuracy can mean nothing, and what XGBoost actually does in each of its trees.
+
+The questions in this module are the ones that come up most often in ML engineer interviews. A satisfying answer always shows an understanding of the mechanism, not memorized function names.
+
+| Question | Covered in |
+| --- | --- |
+| Why does a model do well on training data but badly on new data? | Part 1 |
+| How do you stop a model from “memorizing”? | Part 2 |
+| How do you know an evaluation score is honest? | Part 3 |
+| Which metrics do you use for fraud or churn? | Part 4 |
+| How does a decision tree choose its questions? | Part 5 |
+| What makes XGBoost so strong? | Part 6 |
+| How do you handle imbalanced data and explain predictions? | Part 7 |
+
+### Basic terms used in this module
+
+If this is your first time learning machine learning, read this table first. Every term is covered in more depth in the sections that follow.
+
+| Term | Short meaning |
+| --- | --- |
+| Features and label | Features are the information given to the model (house size, transaction amount). The label is the answer you want to predict (price, fraud or not). |
+| Supervised learning | The model learns from examples that already have labels. Every model in this module is of this kind. |
+| Regression and classification | Regression predicts a number (house price). Classification predicts a class (fraud or normal, churn or stay). |
+| Training, validation, test data | Training data trains the model, validation data picks the best settings, test data gives the final honest assessment (Part 3). |
+| `fit` and `predict` | The scikit-learn pattern: `model.fit(X, y)` trains the model, `model.predict(X_new)` makes predictions. You built your own version in Module 2. |
+| Hyperparameter | A setting chosen by a person before training, such as tree depth or regularization strength. |
+| AUC | A score from 0.5 to 1 for how well the model ranks positive cases above negative ones. 0.5 is the same as random guessing (Part 4). |
+| XGBoost | The most popular gradient boosting library for tabular data (Part 6). |
+
+### How to use this module
+
+1. One section per session, about 45 minutes. Part 6 may take two sessions.
+2. Every experiment in the text was actually run, and the numbers are real output. The labs recompute in your browser with regenerated data, so the numbers differ slightly, but the pattern is the same.
+3. Code that uses scikit-learn can run in the browser; the first load of scikit-learn takes longer (about 20–40 seconds).
+4. Do the exercises before opening the answers.
+
+<Target>**Goal for this module:** you can explain how gradient boosting works on a whiteboard, choose metrics and thresholds based on business needs, and you have written your own gradient boosting that matches scikit-learn.</Target>
+
+</Section>
+
+<Section id="bias-variance" kicker="Part 1" title="Bias, variance, and overfitting" short="Bias–variance">
+
+<Intinya>A model that is too simple fails to capture the pattern (underfit, high bias). A model that is too complex also memorizes the noise (overfit, high variance). The goal is the point in between, and that point can only be found with data that was **not** used for training.</Intinya>
+
+### Analogy: three ways to study for an exam
+
+- **Underfit:** a student who only reads the chapter titles. Bad practice scores, bad exam scores.
+- **Overfit:** a student who memorizes the practice answer key word for word. Perfect practice scores, but as soon as an exam question is slightly different, they are lost.
+- **Just right:** a student who understands the concepts. Good practice scores, good exam scores.
+
+Training data is the practice questions, and validation data is the exam.
+
+### Experiment: increasingly complex polynomials
+
+We take 20 points from a sine curve, plus noise with a standard deviation of 0.25. Then we fit polynomials of degree 1 to 12 and test them on 1,000 new points.
+
+<BiasVarianceLab />
+
+Results from the module experiment (code below):
+
+- **Degree 1–2:** a straight line cannot follow the sine wave. Training and validation error are both high (about 0.26). This is underfitting.
+- **Degree 3:** the lowest validation error, 0.071, very close to the noise floor of 0.0625. The model captures the pattern without memorizing noise.
+- **Degree 9–12:** training error keeps falling to 0.033, **below** the noise floor. That means the model has started memorizing random noise. As a result, validation error explodes to 1,021.
+
+<CodeRunner title="bias_variance.py" code={String.raw`
+import numpy as np
+from numpy.polynomial import Polynomial
+
+rng = np.random.default_rng(2)
+
+def make(n):
+    x = rng.uniform(0, 1, n)
+    y = np.sin(2 * np.pi * x) + rng.normal(0, 0.25, n)   # true pattern + noise
+    return x, y
+
+x_tr, y_tr = make(20)      # small training set
+x_va, y_va = make(1000)    # validation set
+
+for d in range(1, 13):
+    p = Polynomial.fit(x_tr, y_tr, deg=d)
+    mse_tr = np.mean((p(x_tr) - y_tr) ** 2)
+    mse_va = np.mean((p(x_va) - y_va) ** 2)
+    print(f"degree {d:2d} | train MSE {mse_tr:.3f} | validation MSE {mse_va:.3f}")
+`} />
+
+### Why is it called bias and variance?
+
+A model's error on new data can be split into three parts:
+
+$$
+\text{Error} = \text{Bias}^2 + \text{Variance} + \text{Noise}
+$$
+
+- **Bias:** how far the model's *average* prediction is from the truth. A model that is too simple always misses in the same direction.
+- **Variance:** how much the model changes when the training data changes a little. A model that is too complex produces a very different curve for every data sample. Turn on “8 other samples” in the lab to see it.
+- **Noise:** the uncertainty in the data itself. No model can remove it. This is the 0.0625 floor in the chart.
+
+Adding complexity lowers bias but raises variance. That is the bias–variance *trade-off*.
+
+### How to diagnose it in the real world
+
+| Symptom | Diagnosis | What to try |
+| --- | --- | --- |
+| High training error, high validation error too | Underfit | A more complex model, better features, longer training |
+| Low training error, much higher validation error | Overfit | More data, regularization (Part 2), a simpler model, early stopping |
+| Both low and close together | Just right | Save it, document it, move on |
+
+For XGBoost, overfitting usually shows up when the training score approaches perfect but the validation score stalls or drops as more trees are added.
+
+<Latihan>
+
+1. Your churn model has a training AUC of 0.99 and a validation AUC of 0.71. What is the diagnosis, and name two things you would try.
+2. Why is training error below the noise floor a warning sign?
+3. If the training data grows from 20 to 200 points, what happens to the degree-9 polynomial? Guess first, then check with the lab.
+
+<Jawaban>
+
+1. Overfitting, because the gap between training and validation is very large. Try regularization or limiting complexity (for example a smaller `max_depth`, a larger `min_child_weight`), use early stopping, add data, or drop features that might leak (Part 3).
+2. Noise is random and cannot be predicted. If the model “manages” to predict it on training data, it has memorized specific points instead of understanding the pattern. That memorization does not carry over to new data.
+3. Variance drops sharply. With many points, a degree-9 polynomial does not have enough freedom to memorize each point, so its validation error approaches the noise floor. More data is the most powerful cure for overfitting.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.bv} />
+
+</Section>
+
+<Section id="regularisasi" kicker="Part 2" title="Regularization: penalizing models that are too complex" short="Regularization">
+
+<Intinya>Regularization adds a “penalty” to the loss for large weights. The model is forced to choose: reduce the error, or reduce the weights. The result is a simpler model that holds up better on new data.</Intinya>
+
+### The formula: normal loss plus a penalty
+
+Remember the L1 and L2 norms from Module 1? This is where they are used.
+
+$$
+\text{Ridge (L2)}: \quad L = \text{MSE} + \alpha \sum_j w_j^2
+\qquad\qquad
+\text{Lasso (L1)}: \quad L = \text{MSE} + \alpha \sum_j |w_j|
+$$
+
+α (alpha) sets how harsh the penalty is. α = 0 is ordinary regression. A very large α pushes all weights toward zero (underfitting).
+
+<Analogi title="Analogy of a limited budget">Every feature asks for a “budget” in the form of a weight. **Ridge** is like cutting every department's budget proportionally: everyone still gets something, just less. **Lasso** is like a strict director: departments with small contributions have their budget cut straight to zero.</Analogi>
+
+### Experiment: 10 features, only 3 useful
+
+We create 40 samples with 10 features. The true rule only uses the first 3 features (weights 3, −2, and 1.5), while the other 7 are pure noise.
+
+| Model | Cross-validation MSE | Weights of the 3 useful features | Weights of the 7 noise features |
+| --- | ---: | --- | --- |
+| Plain linear | 2.10 | 2.67 / −1.94 / 1.00 | between −0.18 and 0.15 |
+| Ridge, α = 2 | 1.99 | 2.54 / −1.88 / 0.96 | between −0.14 and 0.14 (shrunk) |
+| Lasso, α = 0.2 | **1.19** | 2.51 / −1.76 / 0.81 | **all 0** |
+
+Lasso “discovered” that only 3 features matter and dropped the other 7. Its error fell by almost half. Ridge shrank every weight but did not drop any.
+
+<RegularizationLab />
+
+<CodeRunner title="regularization.py" code={String.raw`
+import numpy as np
+from sklearn.linear_model import LinearRegression, Ridge, Lasso
+from sklearn.model_selection import cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+rng = np.random.default_rng(1)
+X = rng.normal(size=(40, 10))
+w_true = np.array([3, -2, 1.5, 0, 0, 0, 0, 0, 0, 0])      # only 3 useful features
+y = X @ w_true + rng.normal(0, 1.0, 40)
+
+for name, m in {"Plain linear": LinearRegression(),
+                "Ridge (L2)": Ridge(alpha=2.0),
+                "Lasso (L1)": Lasso(alpha=0.2)}.items():
+    pipe = make_pipeline(StandardScaler(), m)
+    score = -cross_val_score(pipe, X, y, cv=5, scoring="neg_mean_squared_error").mean()
+    print(name, round(score, 2), pipe.fit(X, y)[-1].coef_.round(2))
+`} />
+
+### Choosing α: always with cross-validation
+
+α is a *hyperparameter*: its value is not learned from the data but chosen by us. In the same experiment, Ridge with α = 30 gives an MSE of 5.30, much worse than no regularization at all. A penalty that is too harsh makes the model underfit.
+
+So do not guess α. Try several values with cross-validation, for example with `RidgeCV` or `LassoCV`, and pick the one with the best score.
+
+### When to use which?
+
+| Situation | Choice |
+| --- | --- |
+| Many features, you suspect most are useless | Lasso, which also acts as feature selection |
+| Features are highly correlated | Ridge, because it is more stable |
+| You want both | **Elastic Net**, a mix of L1 and L2 |
+
+Regularization is not only for linear regression. XGBoost has `reg_lambda` (L2) and `reg_alpha` (L1) on leaf weights. Neural networks use *weight decay* (L2) and dropout. The idea is always the same: penalize complexity.
+
+### Why scale first?
+
+The penalty is computed from the size of the weights. A feature like “salary in rupiah” needs a very small weight, while “number of children” needs a large one, even if they matter equally. Without standardization the penalty is unfair. That is why `StandardScaler` sits in the pipeline before Ridge and Lasso.
+
+<Latihan>
+
+1. You have 500 features from one-hot encoding and suspect only a few dozen are useful. Which regularization do you try first?
+2. What happens to the Lasso weights as α keeps increasing? Check in the lab.
+3. Why is regularization a cure for overfitting, not underfitting?
+
+<Jawaban>
+
+1. Lasso (or Elastic Net), because it can set the weights of useless features to exactly zero. Choose α with `LassoCV`.
+2. More and more weights become zero, until eventually all are zero and the model only predicts the mean. That is underfitting.
+3. Regularization limits the model's freedom, so variance falls at the cost of slightly higher bias. For a model that is already underfitting, limiting it further only makes things worse.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.reg} />
+
+</Section>
+
+<Section id="validasi" kicker="Part 3" title="Honest validation: splits, cross-validation, and data leakage" short="Validation & leakage">
+
+<Intinya>An evaluation score only means something if the test data has truly “never been seen” by the model, including indirectly. Even a tiny leak of information can make a useless model look great.</Intinya>
+
+### Three kinds of data
+
+| Split | Purpose | Analogy |
+| --- | --- | --- |
+| Training data | Trains the model's weights | Practice questions |
+| Validation data | Chooses hyperparameters and models | Mock exam |
+| Test data | One final assessment | The national exam |
+
+The golden rule: **touch the test data only once, at the end**. If you change the model again and again based on the test score, the test set quietly turns into validation data, and its score becomes too optimistic.
+
+### Cross-validation: using data more efficiently
+
+With little data, setting aside 20% for validation feels wasteful, and the result can be lucky or unlucky depending on the split. K-fold cross-validation solves both: the data is split into k parts, and each part takes a turn as validation data. Variants worth knowing:
+
+- **Stratified K-Fold:** the class ratio in each fold matches the original data. Essential for imbalanced data. Without it, one fold might contain no fraud samples at all.
+- **Group K-Fold:** all data belonging to one group (for example one customer) stays in the same fold. This stops the model from “recognizing” the same customer in training and validation.
+- **Time Series Split:** training data always comes from **before** the validation data. Essential for time-ordered data, such as sales or prices.
+
+<KFoldLab />
+
+### Data leakage: the sneakiest enemy
+
+Leakage happens when information that will not be available at real prediction time gets into training. The symptom: a score that is too good to be true, followed by a model that fails completely in use.
+
+**A surprising experiment.** We create 100 samples with 5,000 **purely random** features and random labels too. They should be impossible to predict, so accuracy should be about 50%. In the module experiment, the result was `Accuracy with leakage    : 85%` and `Accuracy without leakage : 48%`.
+
+<LeakageLab />
+
+<CodeRunner title="leakage.py" code={String.raw`
+import numpy as np
+from sklearn.feature_selection import SelectKBest, f_classif
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import cross_val_score
+from sklearn.pipeline import make_pipeline
+
+rng = np.random.default_rng(0)
+X = rng.normal(size=(100, 5000))          # 5,000 purely random features
+y = rng.integers(0, 2, 100)               # random labels: impossible to predict
+
+# WRONG: select features using ALL the data, then cross-validate
+X_sel = SelectKBest(f_classif, k=20).fit_transform(X, y)
+wrong = cross_val_score(LogisticRegression(), X_sel, y, cv=5).mean()
+
+# RIGHT: select features INSIDE each fold through a pipeline
+pipe = make_pipeline(SelectKBest(f_classif, k=20), LogisticRegression())
+right = cross_val_score(pipe, X, y, cv=5).mean()
+
+print(f"Accuracy with leakage    : {wrong:.0%}")
+print(f"Accuracy without leakage : {right:.0%}")
+`} />
+
+Out of 5,000 random features, there are bound to be 20 that **happen** to correlate with the label. If selection is done before the split, the validation data helps “choose” those features, so the model looks 85% accurate on data that actually cannot be predicted.
+
+### The most common sources of leakage
+
+| Type | Example | Prevention |
+| --- | --- | --- |
+| Preprocessing before the split | Scaling, imputation, or feature selection using all the data | Put every step inside a `Pipeline` |
+| Target leakage | A feature “number of approved claims” used to predict claim fraud | Ask: does this value exist **at the time** the prediction is made? |
+| Time leakage | Using next month's data to predict this month | Time series split |
+| Duplicates or groups | The same customer's transactions in training and test | Group K-Fold, deduplication |
+
+<Latihan>
+
+1. You run `StandardScaler().fit_transform(X)` and then `train_test_split`. What is the problem, and how serious is it?
+2. A churn prediction model gets an AUC of 0.99. Its most important feature: “last_login_date”. What do you suspect?
+3. When predicting next week's sales, why is plain K-Fold dangerous?
+
+<Jawaban>
+
+1. The mean and standard deviation are computed from all the data, including the test data, so there is a small leak. For scaling the impact is usually small, but the habit is dangerous, because the same step with feature selection or target encoding can do serious damage. Always use a pipeline.
+2. Target leakage. Customers who have already churned stop logging in, so this feature “peeks” at the answer. For real predictions, you must use data only up to the moment of prediction.
+3. K-Fold shuffles the data, so the model can be trained on December data and then tested on October. The model “sees the future”, and the score becomes too optimistic. Use `TimeSeriesSplit`.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.valid} />
+
+</Section>
+
+<Section id="metrik" kicker="Part 4" title="Choosing the right evaluation metrics" short="Metrics">
+
+<Intinya>Metrics should reflect the real-world cost of mistakes. On imbalanced data, accuracy is almost always misleading. What matters is precision, recall, PR-AUC, and a threshold chosen from business costs.</Intinya>
+
+### A useless 98.8% accuracy
+
+We use a synthetic fraud dataset: 20,000 transactions, about 1.2% of them fraud. The laziest model, which **always answers “normal”**, gets 98.8% accuracy but catches no fraud at all (0% recall). High accuracy, zero value.
+
+### The confusion matrix: four outcomes
+
+| | Predicted fraud | Predicted normal |
+| --- | --- | --- |
+| **Actually fraud** | True Positive (TP): caught | False Negative (FN): **missed** |
+| **Actually normal** | False Positive (FP): false alarm | True Negative (TN): fine |
+
+The main metrics come from these four numbers:
+
+$$
+\text{Precision} = \frac{TP}{TP + FP}
+\qquad
+\text{Recall} = \frac{TP}{TP + FN}
+\qquad
+F_1 = 2 \cdot \frac{\text{Precision} \cdot \text{Recall}}{\text{Precision} + \text{Recall}}
+$$
+
+<Analogi title="Analogy of a fishing net">**Precision:** of everything caught in the net, what percentage is actually fish (not trash)? **Recall:** of all the fish in the sea, what percentage did you catch? A wider net catches more fish (recall goes up) but also more trash (precision goes down). That is the trade-off the threshold controls.</Analogi>
+
+### XGBoost results at a threshold of 0.5
+
+| Metric | Value |
+| --- | --- |
+| Accuracy | 99.5% |
+| Precision | 100% (71 alarms, all correct) |
+| Recall | 58.2% (71 of 122 fraud cases caught, **51 missed**) |
+| F1 | 0.74 |
+| ROC-AUC | 0.904 |
+| PR-AUC | 0.734 |
+
+100% precision sounds perfect, but 51 fraud cases got through. Is that good? It depends on the **cost** of each kind of mistake.
+
+### Choosing a threshold from costs
+
+Suppose each missed fraud costs Rp1 million, and each false alarm needs a manual review costing Rp20,000. Total cost = FN × 1,000,000 + FP × 20,000.
+
+| Threshold | Precision | Recall | Missed fraud (FN) | False alarms (FP) | Total cost |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.50 (default) | 1.00 | 0.58 | 51 | 0 | Rp51.0 million |
+| 0.10 | 0.80 | 0.67 | 40 | 20 | Rp40.4 million |
+| **0.01** | 0.31 | 0.78 | 27 | 209 | **Rp31.2 million** |
+
+Lowering the threshold from 0.5 to 0.01 saves **Rp19.8 million (about 39%)** per 10,000 transactions. Precision falls sharply, but that is fine because false alarms are cheap.
+
+<ThresholdLab />
+
+There is a handy formula. If the model's probabilities are well calibrated, the optimal threshold is roughly:
+
+$$
+t^* = \frac{\text{FP cost}}{\text{FP cost} + \text{FN cost}} = \frac{20{,}000}{20{,}000 + 1{,}000{,}000} \approx 0.02
+$$
+
+The experimental result (0.01) is indeed close to this theoretical value.
+
+### ROC-AUC versus PR-AUC
+
+- **ROC-AUC** measures how well the model ranks positive cases above negative ones. Its weakness is that it is influenced by the very large number of TNs, so it looks good (0.904) on imbalanced data.
+- **PR-AUC** (average precision) only looks at the positive class, so it is more honest for rare cases like fraud (0.734). As a reference point, a random model has a PR-AUC around the share of positives, 0.012.
+
+For fraud, churn, and rare disease detection, report PR-AUC alongside ROC-AUC.
+
+### Regression metrics
+
+| Metric | Meaning | When to use |
+| --- | --- | --- |
+| MAE | Mean absolute difference | Easy to explain (“off by 25 million on average”), robust to outliers |
+| RMSE | Root of the mean squared difference | Penalizes large mistakes more |
+| MAPE | Mean difference as a percentage | Compares across scales, but breaks when true values are near 0 |
+| R² | Share of variation the model explains | 1 = perfect, 0 = same as predicting the mean |
+
+For house price prediction, for example, combining MAE (easy for users to understand) and RMSE (sensitive to large errors) is a common choice.
+
+<Latihan>
+
+1. Out of 1,000 patients, 50 are sick. The model flags 80 patients, and 40 of them are actually sick. Calculate precision and recall (as percentages). <Cek ans={50} tol={0.5} unit="precision %" />
+2. For an email spam filter, which is more expensive: FP or FN? Which way do you move the threshold?
+3. If FP and FN cost the same, what is the optimal threshold by the formula above? <Cek ans={0.5} tol={0.001} />
+
+<Jawaban>
+
+1. TP = 40, FP = 80 − 40 = 40, FN = 50 − 40 = 10. Precision = 40/80 = **50%**. Recall = 40/50 = **80%**.
+2. FP is more expensive: an important email landing in the spam folder can do real damage, while one spam that gets through is only annoying. Raise the threshold so the model only flags spam when it is very sure.
+3. t\* = c / (c + c) = **0.5**. The default threshold of 0.5 is only optimal when both kinds of mistake are equally expensive, which is rare in the real world.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.metrik} />
+
+</Section>
+
+<Section id="pohon" kicker="Part 5" title="Decision trees from the inside" short="Decision trees">
+
+<Intinya>A decision tree splits data with a series of yes/no questions. At each step it picks the question that best “purifies” the groups, measured with Gini or entropy. Trees are the foundation of Random Forest and XGBoost.</Intinya>
+
+<Analogi title="Analogy of the 20 questions game">To guess an animal with few questions, a good first question is “is it a mammal?”, not “is it a giraffe?”. A good question splits the possibilities into clearly different groups. A decision tree does the same thing mathematically.</Analogi>
+
+### Measuring “purity”: Gini impurity
+
+$$
+\text{Gini} = 1 - \sum_k p_k^2
+$$
+
+$p_k$ is the share of class k in the group. Gini = 0 means the group is pure (all one class). Gini = 0.5 for two classes means an even 50:50 mix.
+
+### Worked example: predicting churn
+
+There are 10 customers, 4 of whom churn. Initial Gini = 1 − (0.4² + 0.6²) = 1 − 0.52 = **0.48**.
+
+**Candidate A, “monthly contract?”:**
+
+- Yes: 5 customers (4 churn, 1 stay). Gini = 1 − (0.8² + 0.2²) = **0.32**
+- No: 5 customers (0 churn, 5 stay). Gini = **0**
+- Weighted Gini = 0.5 × 0.32 + 0.5 × 0 = **0.16**
+
+**Candidate B, “age under 30?”:**
+
+- Yes: 6 customers (3 churn, 3 stay). Gini = 1 − (0.5² + 0.5²) = **0.50**
+- No: 4 customers (1 churn, 3 stay). Gini = 1 − (0.25² + 0.75²) = **0.375**
+- Weighted Gini = 0.6 × 0.50 + 0.4 × 0.375 = **0.45**
+
+Candidate A lowers Gini by 0.32, while B lowers it by only 0.03. The tree picks A.
+
+<GiniLab />
+
+This process repeats at every branch until it stops, for example because the maximum depth is reached or the group has become too small. For numeric features, the tree tries every possible cut point (“age less than 25?”, “age less than 26?”, and so on) and picks the best, exactly like the bar chart in the lab.
+
+### Trees for regression
+
+For numeric targets, the purity measure is replaced by **variance** (or MSE). The prediction in each leaf is the mean target in that leaf. This matters for Part 6, because XGBoost uses regression trees even for classification.
+
+### Strengths and weaknesses
+
+| Strengths | Weaknesses |
+| --- | --- |
+| Easy to explain: “if–then” rules | Overfits easily when allowed to grow deep |
+| No feature scaling needed | Unstable: change the data a little and the tree can change completely |
+| Captures interactions between features naturally | A single tree is rarely the best model |
+
+The weakness “overfits easily and is unstable” means a single tree has **high variance**. The solution is to combine many trees. That is an ensemble.
+
+### Hyperparameters that control overfitting
+
+- `max_depth`: the maximum depth. The deeper, the more complex.
+- `min_samples_leaf` (similar to `min_child_weight` in XGBoost): the minimum number of samples in each leaf.
+- `max_features`: how many features are considered at each split.
+
+<TreeGrowLab />
+
+<Latihan>
+
+1. A group contains 8 fraud and 2 normal cases. What is its Gini? <Cek ans={0.32} tol={0.001} />
+2. Why does a decision tree not need feature standardization?
+3. A tree with `max_depth=None` gets 100% training accuracy. What almost certainly happens on validation data?
+
+<Jawaban>
+
+1. 1 − (0.8² + 0.2²) = 1 − 0.68 = **0.32**.
+2. A tree only asks “is this feature smaller than some threshold?”. Rescaling a feature (for example multiplying by 1,000) only shifts the threshold; the order of the data and the resulting split stay the same.
+3. Overfitting. The tree grows until each leaf holds only one or a few samples, which means it memorizes the training data, noise included. Its validation score will be much lower.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.tree} />
+
+</Section>
+
+<Section id="ensemble" kicker="Part 6" title="Ensembles: Random Forest, gradient boosting, and XGBoost" short="Boosting & XGBoost">
+
+<Intinya>Many simple trees combined are far stronger than one complex tree. Random Forest combines trees in **parallel** to reduce variance. Gradient boosting builds trees **sequentially**, and each new tree fixes the mistakes of the trees before it.</Intinya>
+
+### Two ensemble philosophies
+
+| | Bagging (Random Forest) | Boosting (Gradient Boosting, XGBoost) |
+| --- | --- | --- |
+| How it is built | Many deep trees, trained in parallel on random samples | Many shallow trees, trained one after another |
+| What it reduces | Variance | Bias, and variance through regularization |
+| Analogy | A meeting of 100 experts who work separately, then average their votes | A student who redoes the questions they just got wrong, again and again |
+| Risk | Rarely overfits, but accuracy can plateau | Can overfit with too many trees and no early stopping |
+
+**Random Forest** makes each tree different with two sources of randomness: each tree is trained on a random sample drawn with replacement (*bootstrap*), and only some of the features are considered at each split. The errors of different trees tend to cancel out when averaged.
+
+### Gradient boosting: learning from what is left over
+
+1. Start with an initial guess, for example the mean of the target.
+2. Compute the **residual**: target minus current prediction.
+3. Train a small tree to predict that residual.
+4. Add that tree's prediction to the old prediction, multiplied by the learning rate (a small step).
+5. Repeat from step 2.
+
+<BoostingLab />
+
+### Worked example: 4 houses
+
+True prices (million): 300, 400, 500, 800. Learning rate 0.5.
+
+| Step | House 1 | House 2 | House 3 | House 4 | MSE |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| True price | 300 | 400 | 500 | 800 | |
+| Initial prediction (mean) | 500 | 500 | 500 | 500 | 35,000 |
+| Residual 1 | −200 | −100 | 0 | +300 | |
+| Prediction after tree 1 (leaves −100 and +300) | 450 | 450 | 450 | 650 | 12,500 |
+| Residual 2 | −150 | −50 | +50 | +150 | |
+| Prediction after tree 2 (leaves −100 and +100) | 400 | 400 | 500 | 700 | 5,000 |
+
+Tree 1 separates houses {1,2,3} from {4}, tree 2 separates {1,2} from {3,4}. With just two simple trees, MSE drops from 35,000 to 5,000. Each tree focuses on what is still wrong.
+
+### Why is it called “gradient”?
+
+For MSE loss (divided by 2), the derivative with respect to the prediction is ŷ − y. The residual y − ŷ is the **negative gradient**. So each new tree actually steps in the direction opposite the gradient, just like gradient descent from Module 1. The difference is that what gets updated is not the weights but the predictions directly.
+
+This also makes gradient boosting flexible. Swap the loss for log-loss, and the “residual” becomes the log-loss gradient. That is how classification can be done with regression trees.
+
+### What makes XGBoost special?
+
+**1. It uses the second derivative (Hessian).** Besides the gradient g, XGBoost also uses the second derivative h, like Newton's method. The optimal weight of each leaf is computed directly:
+
+$$
+w^* = -\frac{G}{H + \lambda}
+\qquad G = \sum_{i \in \text{leaf}} g_i, \quad H = \sum_{i \in \text{leaf}} h_i
+$$
+
+For MSE, g = ŷ − y and h = 1. Take the leaf containing houses 1–3 from the example above: G = 200 + 100 + 0 = 300 and H = 3. Without regularization (λ = 0), w\* = −100, the same as the mean residual. With λ = 1, w\* = −300/4 = **−75**. Regularization pulls leaf values toward zero, especially for leaves with little data.
+
+**2. Built-in regularization.** The gain formula for deciding whether a split is worth making:
+
+$$
+\text{Gain} = \frac{1}{2}\left[\frac{G_L^2}{H_L + \lambda} + \frac{G_R^2}{H_R + \lambda} - \frac{(G_L + G_R)^2}{H_L + H_R + \lambda}\right] - \gamma
+$$
+
+A split is only made if its gain is positive. γ (gamma) is the minimum “cost” of adding one leaf, so splits with little benefit are cancelled automatically.
+
+<XgbLeafLab />
+
+**3. Other engineering features:**
+
+- **Built-in missing values:** during training, XGBoost learns the best direction (left or right) for missing data at each split
+- **Shrinkage** (`learning_rate`/`eta`) and **subsampling** of rows (`subsample`) and columns (`colsample_bytree`), similar to Random Forest
+- **Histogram algorithm** (`tree_method="hist"`): feature values are grouped into bins, so the split search is much faster
+- A parallel C++ implementation. In the mini-project, XGBoost is 20 times faster than a Python implementation with equivalent results
+
+### XGBoost hyperparameters and tuning order
+
+| Hyperparameter | Purpose | Reasonable starting value |
+| --- | --- | --- |
+| `n_estimators` + early stopping | Number of trees; stop when the validation score stops improving | 1,000 with `early_stopping_rounds=50` |
+| `learning_rate` | Step size of each tree | 0.05–0.1 |
+| `max_depth` | Complexity of each tree | 3–6 |
+| `min_child_weight` | Minimum sum of H in a leaf; holds back small leaves | 1–10 |
+| `subsample`, `colsample_bytree` | Share of rows and columns per tree | 0.7–0.9 |
+| `reg_lambda`, `reg_alpha`, `gamma` | Regularization | 1, 0, 0, then raise if overfitting |
+
+A practical order: set the learning rate to 0.1 and use early stopping → tune `max_depth` and `min_child_weight` → tune `subsample` and `colsample_bytree` → tune regularization → finally lower the learning rate (for example to 0.03) and let early stopping add more trees.
+
+<Latihan>
+
+1. Continue the 4-house example one more step. The residuals after tree 2 are −100, 0, 0, +100. If tree 3 separates {1} from {2,3,4}, what is the new prediction for house 1? <Cek ans={350} tol={0.5} />
+2. Why does a small learning rate usually give better results, and what does it cost?
+3. With λ = 4, what is the leaf weight for houses 1–3 in the XGBoost example above? <Cek ans={-42.86} tol={0.1} />
+
+<Jawaban>
+
+1. Leaf {1} has value −100, leaf {2,3,4} has the mean value (0 + 0 + 100)/3 ≈ 33.3. Prediction for house 1 = 400 + 0.5 × (−100) = **350**.
+2. Small steps mean each tree corrects only a little, so the model does not chase noise too quickly, and one tree's mistakes can be fixed by the next. The cost: you need more trees, so training and prediction are slower.
+3. w\* = −300 / (3 + 4) ≈ **−42.9**. The larger λ is, the more strongly leaf values are pulled toward zero.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.boost} />
+
+</Section>
+
+<Section id="imbalance-shap" kicker="Part 7" title="Imbalanced data, feature engineering, and SHAP" short="Imbalance & SHAP">
+
+<Intinya>Three skills separate a model that “runs” from a model that actually gets used: handling rare classes correctly, building meaningful features without leaking the target, and explaining why the model made a prediction.</Intinya>
+
+### Handling imbalanced data
+
+| Technique | How it works | Notes |
+| --- | --- | --- |
+| Move the threshold | Pick a threshold from costs (Part 4) | Simplest and often most effective |
+| Class weights | Mistakes on the rare class are penalized more | XGBoost: `scale_pos_weight` ≈ number of negatives / number of positives |
+| Resampling | Undersample the majority class, or oversample with something like SMOTE | **Only** on training data, inside each fold, never on test data |
+| The right metric | PR-AUC, recall at a given precision, cost | Not accuracy |
+
+On the same fraud data, setting `scale_pos_weight=81` changes the balance at a threshold of 0.5:
+
+| Model | Precision | Recall | PR-AUC |
+| --- | ---: | ---: | ---: |
+| No weights | 1.00 | 0.58 | 0.734 |
+| `scale_pos_weight=81` | 0.90 | 0.67 | 0.736 |
+
+Notice that PR-AUC is almost the same. Class weights mostly **shift** the model's operating point, much like lowering the threshold. The model's underlying ability to tell fraud apart barely changes.
+
+### Feature engineering: where the real value is
+
+For tabular data, good features often matter more than the choice of model.
+
+- **Ratios and differences:** the transaction amount divided by the user's average amount. A Rp5 million transaction is normal for one person but strange for another.
+- **Time aggregates:** the number of transactions in the last 1 hour or 24 hours, computed only from data **before** that transaction.
+- **Date features:** hour, day of week, end of month, holidays.
+- **Category encoding:** one-hot for categories with few values. For categories with very many values (for example merchant ID), *target encoding* can be used, but it must be computed inside the fold because it uses the target and leaks easily.
+
+### SHAP: explaining every prediction
+
+Ordinary feature importance only tells you which features matter **in general**. SHAP answers a more useful question: *why was this transaction considered fraud?*
+
+<Analogi title="Analogy of splitting a pizza bill">Three people chip in for a Rp150,000 pizza. What is a fair share for each? The Shapley value, from game theory, computes each player's average contribution across every possible order of joining. SHAP applies this idea: a prediction is the “joint work” of the features, and each feature gets its fair share.</Analogi>
+
+Its most important property: **base value + sum of all contributions = the model's prediction**, exactly. XGBoost can compute SHAP itself without an extra library:
+
+```python
+import numpy as np
+import xgboost as xgb
+
+contrib = model.get_booster().predict(xgb.DMatrix(X_te[i:i+1]), pred_contribs=True)[0]
+base, contributions = contrib[-1], contrib[:-1]
+margin = base + contributions.sum()                 # in log-odds units
+print(f"probability {1 / (1 + np.exp(-margin)):.3f}")
+```
+
+<ShapLab />
+
+The `predict_proba` result for this transaction is also 0.999, exactly matching the SHAP sum. This kind of explanation is what a fraud team needs when deciding to block a transaction, or a retention team when choosing an offer for a customer about to churn.
+
+<Latihan>
+
+1. You apply SMOTE to all the data and then cross-validate. The score is excellent. What is the problem?
+2. Why must the feature “number of transactions in the last 24 hours” be computed only from data before that transaction?
+3. A churn prediction has a base value of −1.0 and total contributions of +2.5. What is the churn probability? <Cek ans={0.82} tol={0.006} />
+
+<Jawaban>
+
+1. SMOTE creates synthetic samples from neighbors. If it is done before the split, synthetic samples in the validation data are “twins” of samples in the training data. That is leakage, and the score is too optimistic. Put SMOTE inside a pipeline (for example `imblearn.pipeline.Pipeline`) so it is applied only to the training data in each fold.
+2. At real prediction time, transactions that happen afterward do not exist yet. If they are counted, the model learns from future information (time leakage), and its performance collapses in production.
+3. Log-odds = −1.0 + 2.5 = 1.5. Probability = 1 / (1 + e^(−1.5)) ≈ **0.82**.
+
+</Jawaban>
+</Latihan>
+
+</Section>
+
+<Section id="proyek" kicker="Mini-project" title="Gradient boosting from scratch versus XGBoost" short="Mini-project">
+
+<Intinya>You will write your own gradient boosting in about 25 lines, then compare it with scikit-learn and XGBoost. The result proves you understand the algorithm behind the model you use most often.</Intinya>
+
+### Plan
+
+1. Create a `GradientBoostingScratch` class with scikit-learn style `fit` and `predict` (Module 2)
+2. Use small regression trees as *weak learners*
+3. Train on `make_friedman1`, a synthetic regression dataset with non-linear relationships and noise with a standard deviation of 1.0
+4. Compare RMSE and training time with scikit-learn and XGBoost using the same hyperparameters
+
+### Full code
+
+```python
+"""Gradient boosting for regression, built from scratch with small trees as weak learners."""
+import time
+
+import numpy as np
+from sklearn.datasets import make_friedman1
+from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.model_selection import train_test_split
+from sklearn.tree import DecisionTreeRegressor
+from xgboost import XGBRegressor
+
+
+class GradientBoostingScratch:
+    def __init__(self, n_estimators: int = 200, learning_rate: float = 0.1, max_depth: int = 3) -> None:
+        self.n_estimators = n_estimators
+        self.learning_rate = learning_rate
+        self.max_depth = max_depth
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "GradientBoostingScratch":
+        self.base_ = y.mean()                       # initial guess: the mean
+        pred = np.full(len(y), self.base_)
+        self.trees_, self.history_ = [], []
+        for _ in range(self.n_estimators):
+            residual = y - pred                     # = negative gradient of MSE/2
+            tree = DecisionTreeRegressor(max_depth=self.max_depth).fit(X, residual)
+            pred += self.learning_rate * tree.predict(X)   # a small step toward the residual
+            self.trees_.append(tree)
+            self.history_.append(np.mean((y - pred) ** 2))
+        return self
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        pred = np.full(len(X), self.base_)
+        for tree in self.trees_:
+            pred += self.learning_rate * tree.predict(X)
+        return pred
+
+
+def rmse(a: np.ndarray, b: np.ndarray) -> float:
+    return float(np.sqrt(np.mean((a - b) ** 2)))
+
+
+if __name__ == "__main__":
+    X, y = make_friedman1(n_samples=5000, noise=1.0, random_state=0)
+    X_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=0.3, random_state=0)
+
+    params = dict(n_estimators=200, learning_rate=0.1, max_depth=3)
+    models = {
+        "From scratch": GradientBoostingScratch(**params),
+        "scikit-learn": GradientBoostingRegressor(**params, random_state=0),
+        "XGBoost": XGBRegressor(**params, random_state=0),
+    }
+    print(f"Mean guess only        : RMSE {rmse(y_te, np.full(len(y_te), y_tr.mean())):.3f}")
+    for name, m in models.items():
+        t0 = time.perf_counter()
+        m.fit(X_tr, y_tr)
+        dt = time.perf_counter() - t0
+        print(f"{name:22s} : RMSE {rmse(y_te, m.predict(X_te)):.3f} | training time {dt:.2f} s")
+```
+
+### Output on the module's test machine
+
+```text
+Mean guess only        : RMSE 5.029
+From scratch           : RMSE 1.263 | training time 1.36 s
+scikit-learn           : RMSE 1.262 | training time 1.37 s
+XGBoost                : RMSE 1.251 | training time 0.06 s
+```
+
+### Try it in the browser
+
+XGBoost is not available in the browser version of Python, so this version only compares your implementation with scikit-learn, on smaller data so it runs quickly:
+
+<CodeRunner title="gb_scratch_browser.py" code={String.raw`
+import time
+import numpy as np
+from sklearn.datasets import make_friedman1
+from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.model_selection import train_test_split
+from sklearn.tree import DecisionTreeRegressor
+
+
+class GradientBoostingScratch:
+    def __init__(self, n_estimators=100, learning_rate=0.1, max_depth=3):
+        self.n_estimators, self.learning_rate, self.max_depth = n_estimators, learning_rate, max_depth
+
+    def fit(self, X, y):
+        self.base_ = y.mean()
+        pred = np.full(len(y), self.base_)
+        self.trees_ = []
+        for _ in range(self.n_estimators):
+            residual = y - pred                                  # negative gradient
+            tree = DecisionTreeRegressor(max_depth=self.max_depth).fit(X, residual)
+            pred += self.learning_rate * tree.predict(X)
+            self.trees_.append(tree)
+        return self
+
+    def predict(self, X):
+        pred = np.full(len(X), self.base_)
+        for tree in self.trees_:
+            pred += self.learning_rate * tree.predict(X)
+        return pred
+
+
+rmse = lambda a, b: float(np.sqrt(np.mean((a - b) ** 2)))
+X, y = make_friedman1(n_samples=2000, noise=1.0, random_state=0)
+X_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=0.3, random_state=0)
+
+print(f"Mean guess    : RMSE {rmse(y_te, np.full(len(y_te), y_tr.mean())):.3f}")
+for name, m in {"From scratch": GradientBoostingScratch(),
+                "scikit-learn": GradientBoostingRegressor(n_estimators=100, random_state=0)}.items():
+    t0 = time.perf_counter(); m.fit(X_tr, y_tr)
+    print(f"{name}  : RMSE {rmse(y_te, m.predict(X_te)):.3f} | {time.perf_counter() - t0:.2f} s")
+`} />
+
+### How to read the results
+
+- **Your implementation matches scikit-learn:** RMSE 1.263 versus 1.262. The difference is only in the third digit, due to small details in how trees choose splits. The algorithm is the same.
+- **Every model is close to the noise floor.** The added noise has a standard deviation of 1.0, so an RMSE around 1.25 means the model has captured most of the pattern. Compare with predicting the mean only: RMSE 5.03.
+- **XGBoost is about 20 times faster** with slightly better accuracy, thanks to the histogram algorithm, a C++ implementation, and built-in regularization. That is why XGBoost is used in production, while the hand-written version is used for understanding.
+- **The most important lines** are `residual = y - pred` and then `pred += self.learning_rate * tree.predict(X)`. All of gradient boosting is in those two lines.
+
+<Latihan title="Challenges (pick at least two)">
+
+1. Plot `history_` and compare the MSE curves for learning rates 0.3, 0.1, and 0.03.
+2. Add early stopping: stop training if the validation MSE has not improved for 20 trees.
+3. Add a `subsample` parameter (for example 0.8): each tree is trained on a random 80% sample of the data.
+4. Turn it into binary classification with log-loss: the residual becomes y − sigmoid(prediction).
+5. Replace `DecisionTreeRegressor` with your own tree that uses the XGBoost gain formula (with λ and γ).
+
+Put it on GitHub alongside the package from Module 2. When an interviewer asks “explain how XGBoost works”, you can answer while pointing to code you wrote yourself.
+
+</Latihan>
+
+</Section>
+
+<Section id="ringkasan" kicker="Wrap-up" title="Summary, common mistakes, and a self-check" short="Summary">
+
+<Intinya>A good model balances bias and variance, and is judged with honest validation and metrics that match business costs. For tabular data, tree ensembles like XGBoost are usually the strongest choice, especially when paired with good features and SHAP explanations.</Intinya>
+
+### One table to remember
+
+| Concept | In one sentence | Comes back in |
+| --- | --- | --- |
+| Bias–variance | Too simple misses, too complex memorizes | Every model, including deep learning (Module 4) |
+| L1/L2 regularization | A penalty for large weights | Weight decay (Module 4), LoRA (Module 8) |
+| Cross-validation | Every sample takes a turn as validation data | Tuning in every module |
+| Data leakage | Information not available at prediction time gets into training | RAG and LLM evaluation (Module 6) |
+| Precision and recall | How accurate the alarms are versus how much you catch | Retrieval evaluation in RAG (Module 6) |
+| Cost-based threshold | t\* ≈ FP cost / (FP cost + FN cost) | Business decisions in every project |
+| Gini and gain | Pick the split that best purifies the groups | Every tree-based model |
+| Gradient boosting | Each tree predicts the remaining error | XGBoost, LightGBM, CatBoost |
+| SHAP | A fair split of contributions for each prediction | Monitoring and responsible AI (Modules 9–10) |
+
+### Common mistakes
+
+- **Reporting accuracy on imbalanced data.** Report PR-AUC, precision, recall, and cost.
+- **Using a 0.5 threshold without thinking.** Choose it from the costs of FP and FN.
+- **Preprocessing before the split.** Every step that “learns” from data goes into the pipeline.
+- **Tuning repeatedly on test data.** The test set is used once, at the end.
+- **XGBoost without early stopping.** Too many trees make the model overfit.
+- **SMOTE or target encoding outside the fold.** That is hidden leakage.
+
+### Self-check (interview-style questions)
+
+<Latihan title="Questions">
+
+1. Explain the bias–variance trade-off with an example.
+2. What is the difference between Random Forest and gradient boosting?
+3. Why does XGBoost use the second derivative, and what do λ and γ do?
+4. Your fraud model has 99% accuracy. What is your first question?
+5. How would you explain an XGBoost prediction to a business team?
+
+<Jawaban>
+
+1. A simple model, such as linear regression on a curved pattern, always misses in the same direction (high bias). A very complex model, such as a degree-12 polynomial on 20 points, changes drastically when the data changes and memorizes noise (high variance). The best complexity is found through validation error.
+2. Random Forest trains many deep trees in parallel on random samples and averages them, so variance falls. Gradient boosting trains shallow trees sequentially, and each tree predicts the residual (negative gradient) of the combined earlier trees, so bias falls.
+3. The second derivative (Hessian) gives information about the curvature of the loss, so the optimal leaf weight can be computed directly (w\* = −G/(H+λ)) and the process converges faster. λ pulls leaf weights toward zero, especially for leaves with little data. γ is the minimum gain required for a split to be made.
+4. “What share of the data is fraud?” If it is 1%, a model that always answers “normal” also gets 99% accuracy. Then ask for precision, recall, PR-AUC, the confusion matrix, and the cost at the threshold being used.
+5. Use SHAP: start from the average risk (base value), then show which features raise or lower the risk for that case, and by how much. For example: “the risk rose mainly because the amount is far above the user's usual spending and the device has never been used before”.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.akhir} />
+
+### Before moving on to Module 4
+
+<Checklist items={[
+  'I can diagnose underfitting and overfitting from training and validation error',
+  'I know when to use Ridge, Lasso, or Elastic Net',
+  'I can name four sources of data leakage and how to prevent them',
+  'I can choose a threshold based on the costs of FP and FN',
+  'I can compute Gini and choose a split by hand',
+  'I can explain gradient boosting and the XGBoost leaf weight formula',
+  'My own gradient boosting runs and matches scikit-learn',
+]} />
+
+**Next, Module 4 — Deep Learning Fundamentals:** neurons and activation functions, backpropagation through layered networks, optimizers like Adam, normalization, and the PyTorch training loop. You will also build your own mini autograd.
+
+</Section>

@@ -1,0 +1,1191 @@
+import { Section, Intinya, Analogi, Target, Latihan, Jawaban, Cek, Quiz, Checklist } from '../../components/mdx/Blocks'
+import { CodeRunner } from '../../components/mdx/Code'
+import { ActivationLab, BoundaryLab, SoftmaxLab, BackpropLab, GraphLab, OptimizerLab, ScheduleLab, InitLab, NormLab, ConvLab, TrainLoopLab } from '../../components/labs/modul4'
+import { QUIZ } from './quiz'
+
+<Section id="pengantar" kicker="Pengantar" title="Neural network dari bahan yang sudah kamu kenal" short="Pengantar">
+
+Neural network terdengar rumit, padahal isinya hanya tiga hal yang sudah kamu kenal dari Modul 1: **perkalian matriks, fungsi non-linear, dan gradient descent dengan chain rule**. Modul ini menyusun ketiganya menjadi jaringan berlapis, lalu membahas trik-trik yang membuat jaringan dalam bisa dilatih dengan stabil.
+
+Semua yang ada di modul ini adalah fondasi Transformer (Modul 5) dan LLM. GPT pada dasarnya adalah tumpukan layer linear, fungsi aktivasi, normalisasi, dan residual connection, yang dilatih dengan Adam.
+
+| Pertanyaan | Dibahas di |
+| --- | --- |
+| Apa yang dihitung satu neuron, dan kenapa butuh fungsi aktivasi? | Bagian 1 |
+| Bagaimana gradien mengalir di jaringan berlapis? | Bagian 2 |
+| Bagaimana PyTorch menghitung gradien secara otomatis? | Bagian 3 |
+| Kenapa hampir semua orang memakai Adam? | Bagian 4 |
+| Kenapa jaringan dalam sulit dilatih, dan apa solusinya? | Bagian 5 |
+| Kenapa CNN cocok untuk gambar? | Bagian 6 |
+| Seperti apa training loop yang benar, dan bagaimana men-debug-nya? | Bagian 7 |
+
+### Cara memakai modul ini
+
+1. Satu bagian per sesi, sekitar 45 menit. Bagian 3 paling baik dikerjakan sambil mengetik ulang kodenya.
+2. Semua angka di teks hasil eksekusi sungguhan, dan setiap gradien hitungan manual sudah dicocokkan dengan PyTorch. Lab menghitung ulang di browser; kalau ukurannya diperkecil, catatan di lab menyebutkannya.
+3. PyTorch tidak tersedia di Python versi browser. Kode yang bisa dijalankan di sini memakai numpy atau Python murni, sedangkan kode PyTorch ditampilkan bersama output aslinya.
+4. Kerjakan latihan sebelum membuka jawaban.
+
+<Target>**Target modul ini:** kamu bisa menghitung backpropagation dengan tangan untuk jaringan kecil, menulis autograd sendiri yang hasilnya sama dengan PyTorch, dan menulis training loop PyTorch yang benar tanpa melihat contoh.</Target>
+
+</Section>
+
+<Section id="neuron" kicker="Bagian 1" title="Neuron, layer, dan fungsi aktivasi" short="Neuron & aktivasi">
+
+<Intinya>Satu neuron menghitung dot product antara input dan bobotnya, menambahkan bias, lalu melewatkannya ke fungsi non-linear. Tanpa fungsi non-linear itu, setumpuk layer sedalam apa pun hanya setara satu regresi linear.</Intinya>
+
+### Satu neuron
+
+$$
+z = \mathbf{w} \cdot \mathbf{x} + b, \qquad h = \sigma(z)
+$$
+
+Ini persis regresi linear dari Modul 1, ditambah fungsi σ (aktivasi) di akhir.
+
+<Analogi title="Analogi juri">Neuron adalah juri yang memberi nilai berbobot untuk setiap kriteria (dot product), lalu memutuskan seberapa “bersemangat” ia merespons (aktivasi).</Analogi>
+
+Satu **layer** adalah banyak neuron yang membaca input yang sama. Seperti di Modul 1, semuanya dihitung sekaligus dengan satu perkalian matriks: $\mathbf{h} = \sigma(W\mathbf{x} + \mathbf{b})$.
+
+### Kenapa butuh non-linearitas?
+
+Kalau tanpa aktivasi, dua layer menjadi $W_2(W_1\mathbf{x}) = (W_2W_1)\mathbf{x}$. Perkalian dua matriks tetap satu matriks, jadi seratus layer pun hanya setara **satu** layer linear.
+
+Contoh klasiknya adalah XOR: output 1 kalau tepat salah satu input bernilai 1.
+
+| x₁ | x₂ | XOR |
+| --- | --- | --- |
+| 0 | 0 | 0 |
+| 0 | 1 | 1 |
+| 1 | 0 | 1 |
+| 1 | 1 | 0 |
+
+Tidak ada satu garis lurus pun yang bisa memisahkan titik bernilai 1 dari titik bernilai 0, jadi model linear paling banyak benar 3 dari 4. Jaringan dengan satu hidden layer dan aktivasi non-linear bisa “melipat” ruang input sehingga XOR terpisahkan dengan mudah. Lihat sendiri di lab ini: mulai dengan lebar 0 (linear), lalu tambah neuron.
+
+<BoundaryLab />
+
+### Fungsi aktivasi yang perlu dikenal
+
+| Aktivasi | Rumus singkat | Kelebihan | Kekurangan | Dipakai di |
+| --- | --- | --- | --- | --- |
+| Sigmoid | 1 / (1 + e⁻ᶻ) | Output 0–1, cocok sebagai probabilitas | Turunan maksimal hanya 0,25; jenuh di kedua ujung | Output klasifikasi biner |
+| Tanh | (eᶻ − e⁻ᶻ) / (eᶻ + e⁻ᶻ) | Output −1 sampai 1, berpusat di nol | Tetap jenuh di kedua ujung | RNN lama |
+| ReLU | max(0, z) | Sederhana, cepat, turunan 1 untuk z positif | Neuron bisa “mati” kalau z selalu negatif | Default untuk CNN dan MLP |
+| GELU | z · Φ(z) | Versi ReLU yang halus | Sedikit lebih mahal dihitung | Transformer: BERT, GPT |
+
+<ActivationLab />
+
+Saat backpropagation, gradien dikalikan dengan turunan aktivasi di **setiap layer**. Turunan sigmoid paling besar 0,25, jadi setelah 10 layer, gradien bisa mengecil sampai 0,25¹⁰ ≈ 0,000001. Ini masalah **vanishing gradient**, alasan utama ReLU menggantikan sigmoid di hidden layer.
+
+### Output layer dan softmax
+
+Untuk klasifikasi banyak kelas, layer terakhir menghasilkan angka bebas yang disebut **logits**. Softmax mengubahnya menjadi probabilitas yang jumlahnya 1:
+
+$$
+p_k = \frac{e^{z_k}}{\sum_j e^{z_j}}
+$$
+
+Contoh: logits [2,0; 1,0; 0,1] menjadi probabilitas [0,659; 0,242; 0,099]. Kelas pertama paling mungkin, tapi model tidak 100% yakin. Lab softmax ada di Bagian 2, bersama gradiennya.
+
+<Latihan>
+
+1. Sebuah layer menerima 784 input dan punya 256 neuron. Berapa jumlah parameternya? <Cek ans={200960} tol={0.5} unit="parameter" />
+2. Kenapa jaringan 50 layer tanpa fungsi aktivasi tidak lebih pintar daripada regresi linear?
+3. Jaringan dengan 10 hidden layer sigmoid belajar sangat lambat di layer-layer awal. Kenapa, dan apa solusinya?
+
+<Jawaban>
+
+1. Bobot 784 × 256 = 200.704, ditambah 256 bias, total **200.960** parameter.
+2. Komposisi fungsi linear tetap linear: $W_{50} \cdots W_2W_1$ hanyalah satu matriks. Jaringan itu hanya bisa menggambar batas keputusan berupa garis lurus (atau bidang datar).
+3. Vanishing gradient. Gradien dikalikan turunan sigmoid (paling besar 0,25) di setiap layer, sehingga sampai di layer awal nilainya sangat kecil. Solusinya: ganti dengan ReLU atau GELU, pakai inisialisasi yang tepat, normalisasi, dan residual connection (Bagian 5).
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.neuron} />
+
+</Section>
+
+<Section id="backprop" kicker="Bagian 2" title="Backpropagation di jaringan berlapis" short="Backpropagation">
+
+<Intinya>Backpropagation adalah chain rule dari Modul 1 yang diterapkan layer demi layer, dari loss mundur ke input. Setiap layer menerima gradien dari layer setelahnya, mengalikannya dengan turunan lokalnya, lalu meneruskannya ke layer sebelumnya.</Intinya>
+
+### Contoh hitung manual: jaringan 2–2–1
+
+Input **x** = [1, 2], target y = 1, aktivasi ReLU di hidden layer, dan loss $L = \tfrac{1}{2}(\hat{y} - y)^2$. Bobot hidden: neuron 1 = [0,5; −0,5], neuron 2 = [0,3; 0,8]. Bobot output: [1; −1].
+
+**Langkah maju (forward):**
+
+1. Neuron 1: z₁ = 0,5 × 1 + (−0,5) × 2 = **−0,5**, sehingga h₁ = ReLU(−0,5) = **0**
+2. Neuron 2: z₂ = 0,3 × 1 + 0,8 × 2 = **1,9**, sehingga h₂ = ReLU(1,9) = **1,9**
+3. Output: ŷ = 1 × 0 + (−1) × 1,9 = **−1,9**
+4. Loss: L = ½ × (−1,9 − 1)² = ½ × 8,41 = **4,205**
+
+**Langkah mundur (backward):**
+
+1. dL/dŷ = ŷ − y = −1,9 − 1 = **−2,9**
+2. Gradien bobot output: dL/dW₂ = dL/dŷ × h = −2,9 × [0; 1,9] = **[0; −5,51]**
+3. Gradien yang diteruskan ke hidden layer: dL/dh = W₂ᵀ × dL/dŷ = [1; −1] × (−2,9) = **[−2,9; 2,9]**
+4. Lewati ReLU (turunannya 1 kalau z positif, selain itu 0): dL/dz = [−2,9 × 0; 2,9 × 1] = **[0; 2,9]**
+5. Gradien bobot hidden: dL/dW₁ = dL/dz × **x**ᵀ, sehingga baris neuron 1 = **[0, 0]** dan baris neuron 2 = 2,9 × [1, 2] = **[2,9; 5,8]**
+
+PyTorch menghasilkan angka yang sama persis: dL/dW₂ = [0; −5,51] dan dL/dW₁ = [[0, 0], [2,9; 5,8]]. Ikuti setiap langkahnya di lab, lalu tekan **Update bobot** untuk melihat loss turun.
+
+<BackpropLab />
+
+<CodeRunner title="backprop_221.py" code={String.raw`
+import numpy as np
+
+x = np.array([1.0, 2.0]); y = 1.0
+W1 = np.array([[0.5, -0.5], [0.3, 0.8]])   # 2 neuron tersembunyi
+W2 = np.array([1.0, -1.0])
+
+# ---------- forward ----------
+z = W1 @ x
+h = np.maximum(0, z)                        # ReLU
+y_hat = W2 @ h
+L = 0.5 * (y_hat - y) ** 2
+print(f"z = {z}, h = {h}, y_hat = {y_hat:.2f}, L = {L:.3f}")
+
+# ---------- backward ----------
+dy = y_hat - y                              # dL/dy_hat
+dW2 = dy * h                                # gradien dari atas x input layer
+dh = W2 * dy                                # W2 transpose x gradien
+dz = dh * (z > 0)                           # turunan ReLU
+dW1 = np.outer(dz, x)
+print("dL/dW2 =", dW2.round(4) + 0.0)          # + 0.0 menghapus tanda -0
+print("dL/dW1 =", (dW1.round(4) + 0.0).tolist())
+
+# ---------- cek gradien softmax + cross-entropy dengan beda hingga ----------
+def ce(logits, k):
+    p = np.exp(logits - logits.max()); p /= p.sum()
+    return -np.log(p[k]), p
+
+z3 = np.array([2.0, 1.0, 0.1])
+L3, p = ce(z3, 0)
+rumus = p - np.eye(3)[0]                    # p - y
+numerik = np.array([(ce(z3 + 1e-6 * np.eye(3)[i], 0)[0] - L3) / 1e-6 for i in range(3)])
+print("p          =", p.round(3))
+print("p - y      =", rumus.round(4))
+print("beda hingga=", numerik.round(4))
+`} />
+
+### Dua pelajaran dari contoh ini
+
+- **Pola setiap layer selalu sama.** Gradien bobot = gradien dari atas × input layer itu. Gradien yang diteruskan ke bawah = bobot yang ditranspose × gradien dari atas. Inilah kenapa transpose (Modul 1) muncul di backpropagation.
+- **Neuron ReLU bisa “mati”.** Neuron 1 punya z negatif, jadi gradiennya nol dan bobotnya tidak berubah sama sekali untuk data ini. Kalau z sebuah neuron negatif untuk **semua** data, neuron itu tidak pernah belajar lagi. Learning rate yang terlalu besar sering menjadi penyebabnya. Varian seperti Leaky ReLU dan GELU mengurangi masalah ini.
+
+### Softmax + cross-entropy: gradien paling elegan
+
+Untuk klasifikasi, kombinasi softmax dan cross-entropy menghasilkan gradien yang sangat sederhana terhadap logits:
+
+$$
+\frac{\partial L}{\partial z_k} = p_k - y_k
+$$
+
+Probabilitas prediksi dikurangi label one-hot. Dengan logits [2,0; 1,0; 0,1] dan kelas benar nomor 1, p = [0,659; 0,242; 0,099], sehingga gradiennya [0,659 − 1; 0,242; 0,099] = **[−0,341; 0,242; 0,099]**. Logit kelas yang benar didorong naik, logit kelas lain didorong turun, sebanding dengan keyakinan yang salah. Kode di atas membuktikan rumus ini dengan beda hingga (*finite difference*).
+
+<SoftmaxLab />
+
+Inilah sebabnya PyTorch menggabungkan keduanya dalam `nn.CrossEntropyLoss`, yang menerima logits mentah. Jangan memasang softmax di akhir model sebelum loss ini.
+
+<Latihan>
+
+1. Pada contoh di atas, kalau learning rate 0,1, berapa nilai baru bobot dari x₂ ke neuron 2 (semula 0,8)? <Cek ans={0.22} tol={0.001} />
+2. Kenapa bobot-bobot neuron 1 tidak berubah setelah satu langkah?
+3. Model memberi probabilitas [0,1; 0,7; 0,2] dan kelas yang benar adalah kelas ketiga. Berapa gradien terhadap logits?
+
+<Jawaban>
+
+1. Gradiennya 5,8. Bobot baru = 0,8 − 0,1 × 5,8 = **0,22**. Bobot turun karena menaikkannya akan membuat ŷ makin negatif dan makin jauh dari target.
+2. z₁ = −0,5 (negatif), jadi turunan ReLU di titik itu 0. Semua gradien yang lewat neuron 1 dikalikan nol.
+3. p − y = [0,1 − 0; 0,7 − 0; 0,2 − 1] = **[0,1; 0,7; −0,8]**. Logit kelas ketiga didorong naik paling kuat, dan logit kelas kedua (yang salah tapi diyakini) didorong turun paling kuat.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.backprop} />
+
+</Section>
+
+<Section id="autograd" kicker="Bagian 3" title="Membangun autograd sendiri" short="Autograd">
+
+<Intinya>Autograd bekerja dengan dua ide. Pertama, setiap angka mengingat operasi apa yang menghasilkannya, sehingga terbentuk sebuah *computational graph*. Kedua, `backward()` menelusuri graph itu mundur dan menerapkan turunan lokal setiap operasi. Dengan sekitar 100 baris Python, kamu bisa membuat versi mininya sendiri.</Intinya>
+
+### Ide 1: setiap angka adalah node dalam graph
+
+Kita bungkus angka biasa dalam class `Value` yang menyimpan tiga hal: nilainya (`data`), gradiennya (`grad`), dan “orang tua” yang menghasilkannya (`_prev`). Saat kamu menulis `c = a * b`, objek `c` tahu bahwa ia lahir dari `a` dan `b` lewat perkalian.
+
+### Ide 2: setiap operasi tahu turunan lokalnya
+
+```python
+def __mul__(self, other):
+    other = other if isinstance(other, Value) else Value(other)
+    out = Value(self.data * other.data, (self, other), "*")
+
+    def _backward():                   # d(a*b)/da = b, d(a*b)/db = a
+        self.grad += other.data * out.grad
+        other.grad += self.data * out.grad
+    out._backward = _backward
+    return out
+```
+
+Setiap `_backward` menerapkan chain rule: **turunan lokal × gradien dari atas** (`out.grad`). Tanda `+=` penting, karena sebuah nilai yang dipakai di beberapa tempat menerima gradien dari semua jalur, dan gradien itu dijumlahkan.
+
+### Ide 3: jalankan backward dalam urutan yang benar
+
+Sebuah node baru boleh meneruskan gradien setelah **semua** node yang memakainya selesai. Urutan ini didapat dari *topological sort*: susun node dari input ke output, lalu jalankan `_backward` dalam urutan terbalik.
+
+```python
+def backward(self) -> None:
+    urutan, dikunjungi = [], set()
+
+    def bangun(v):                     # urutan topologis: anak sebelum orang tua
+        if v not in dikunjungi:
+            dikunjungi.add(v)
+            for anak in v._prev:
+                bangun(anak)
+            urutan.append(v)
+    bangun(self)
+
+    self.grad = 1.0                    # dL/dL = 1
+    for v in reversed(urutan):         # dari loss mundur ke input
+        v._backward()
+```
+
+### Lihat graph-nya bekerja
+
+Ekspresi yang dipakai untuk menguji autograd adalah `L = relu(tanh(a*b + a**2) * b + a)`. Di lab ini, forward membangun node satu per satu, lalu backward mengalirkan gradien mundur. Perhatikan bagaimana `a` menerima gradien dari tiga jalur.
+
+<GraphLab />
+
+### Buktikan: bandingkan dengan PyTorch
+
+```text
+buatan sendiri : L=4.8921  dL/da=0.7880  dL/db=-1.3879
+PyTorch        : L=4.8921  dL/da=0.7880  dL/db=-1.3879
+```
+
+Sama persis sampai empat angka desimal. Kode lengkap `Value`, `Neuron`, dan `MLP`, versi yang bisa dijalankan di browser, ada di mini-project.
+
+### Bedanya dengan PyTorch sungguhan
+
+| Autograd mini | PyTorch |
+| --- | --- |
+| Satu node per **angka** | Satu node per **tensor**, misalnya matriks 1.000 × 1.000 sekaligus |
+| Python murni | Kernel C++ dan CUDA yang sangat dioptimasi |
+| Melatih MLP 337 parameter, 60 langkah: sekitar 40 detik | Model dengan miliaran parameter |
+
+Konsepnya identik. Itulah sebabnya PyTorch bisa menghitung gradien model apa pun yang kamu tulis, selama setiap operasinya punya turunan lokal.
+
+<Latihan>
+
+1. Tulis `_backward` untuk operasi `exp`: out = eᵃ.
+2. Kenapa gradien harus dijumlahkan (`+=`), bukan ditimpa (`=`)? Petunjuk: pikirkan `b = a + a`.
+3. Apa yang terjadi kalau kamu memanggil `backward()` dua kali tanpa mengosongkan `grad`?
+
+<Jawaban>
+
+1. Turunan eᵃ adalah eᵃ itu sendiri, yaitu `out.data`. Jadi: `self.grad += out.data * out.grad`.
+2. Pada `b = a + a`, nilai `a` mempengaruhi `b` lewat dua jalur, masing-masing dengan turunan 1, jadi db/da = 2. Kalau ditimpa, hasilnya salah menjadi 1. Prinsip yang sama berlaku saat satu bobot dipakai untuk banyak data dalam satu batch.
+3. Gradien dari dua backward akan **dijumlahkan**, sehingga nilainya dua kali lipat. Itu sebabnya di PyTorch kita wajib memanggil `optimizer.zero_grad()` di setiap langkah training.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.autograd} />
+
+</Section>
+
+<Section id="optimizer" kicker="Bagian 4" title="Optimizer: SGD, Momentum, Adam, dan learning rate schedule" short="Optimizer">
+
+<Intinya>Gradient descent biasa memakai satu learning rate untuk semua arah, sehingga lambat di permukaan loss yang bentuknya lonjong. Momentum menambahkan “inersia”, dan Adam memberi setiap parameter learning rate yang menyesuaikan diri. Karena itulah Adam (dan AdamW) menjadi pilihan default untuk deep learning.</Intinya>
+
+### Masalah SGD: lembah yang sempit
+
+Bayangkan lembah yang sangat curam ke arah samping tapi sangat landai ke arah depan, seperti selokan panjang. Learning rate harus kecil supaya tidak terpental di arah yang curam, tapi akibatnya langkah ke arah landai juga sangat kecil.
+
+Kita uji pada $f(x, y) = \tfrac{1}{2}(x^2 + 100y^2)$, dimulai dari titik (−10, 1). Arah y 100 kali lebih curam daripada arah x. SGD tidak boleh memakai learning rate di atas 2/100 = 0,02, karena di atas itu langkahnya di arah y akan memantul makin jauh.
+
+| Optimizer | Learning rate | Loss di langkah 50 | Loss di langkah 149 | Mencapai loss di bawah 0,001 |
+| --- | --- | --- | --- | --- |
+| SGD | 0,019 | 7,34 | 0,165 | Belum, setelah 150 langkah |
+| Momentum (β = 0,9) | 0,019 | 0,54 | 0,0000139 | Langkah 106 |
+| Adam | 0,3 | 0,12 | 0,0000149 | Langkah 92 |
+
+<OptimizerLab />
+
+### Momentum: bola yang menggelinding
+
+$$
+v_t = \beta \, v_{t-1} + g_t, \qquad w \leftarrow w - \eta \, v_t
+$$
+
+<Analogi title="Analogi bola menggelinding">Bola yang menggelinding menuruni bukit mengumpulkan kecepatan. Di arah yang gradiennya selalu sama (arah landai), kecepatan terus menumpuk. Di arah yang gradiennya bolak-balik (arah curam), dorongan kiri dan kanan saling membatalkan. Dengan β = 0,9, langkah efektif di arah yang konsisten bisa sampai 10 kali lebih besar.</Analogi>
+
+### Adam: learning rate pribadi untuk setiap parameter
+
+$$
+m_t = \beta_1 m_{t-1} + (1-\beta_1) g_t
+\qquad
+v_t = \beta_2 v_{t-1} + (1-\beta_2) g_t^2
+$$
+
+$$
+\hat{m}_t = \frac{m_t}{1-\beta_1^t}, \quad \hat{v}_t = \frac{v_t}{1-\beta_2^t},
+\qquad
+w \leftarrow w - \eta \, \frac{\hat{m}_t}{\sqrt{\hat{v}_t} + \epsilon}
+$$
+
+- **m** adalah momentum: rata-rata gradien yang bergerak
+- **v** adalah rata-rata kuadrat gradien: seberapa “liar” gradien parameter itu
+- Langkah dibagi √v, sehingga parameter dengan gradien besar mendapat langkah kecil, dan parameter dengan gradien kecil mendapat langkah besar
+- Pembagian dengan (1 − βᵗ) mengoreksi bias di awal training, karena m dan v dimulai dari nol
+
+Nilai default yang hampir selalu dipakai: β₁ = 0,9, β₂ = 0,999, ε = 10⁻⁸. Analogi: Adam seperti pendaki yang mengingat arah umum perjalanannya (m) sekaligus seberapa terjal medan di setiap arah (v), lalu menyesuaikan panjang langkahnya.
+
+<CodeRunner title="optimizer_dari_nol.py" code={String.raw`
+import numpy as np
+
+def grad(p):                                     # f(x, y) = 0.5 * (x^2 + 100 y^2)
+    return np.array([p[0], 100 * p[1]])
+
+def f(p):
+    return 0.5 * (p[0] ** 2 + 100 * p[1] ** 2)
+
+def sgd(lr=0.019, steps=150):
+    p = np.array([-10.0, 1.0]); hist = []
+    for _ in range(steps):
+        hist.append(f(p)); p = p - lr * grad(p)
+    return hist
+
+def momentum(lr=0.019, beta=0.9, steps=150):
+    p = np.array([-10.0, 1.0]); v = np.zeros(2); hist = []
+    for _ in range(steps):
+        hist.append(f(p)); v = beta * v + grad(p); p = p - lr * v
+    return hist
+
+def adam(lr=0.3, b1=0.9, b2=0.999, eps=1e-8, steps=150):
+    p = np.array([-10.0, 1.0]); m = np.zeros(2); v = np.zeros(2); hist = []
+    for t in range(1, steps + 1):
+        hist.append(f(p)); g = grad(p)
+        m = b1 * m + (1 - b1) * g                # rata-rata gradien (momentum)
+        v = b2 * v + (1 - b2) * g ** 2           # rata-rata kuadrat gradien
+        m_hat, v_hat = m / (1 - b1 ** t), v / (1 - b2 ** t)   # koreksi bias
+        p = p - lr * m_hat / (np.sqrt(v_hat) + eps)
+    return hist
+
+for nama, h in [("SGD", sgd()), ("Momentum", momentum()), ("Adam", adam())]:
+    sampai = next((i for i, l in enumerate(h) if l < 1e-3), None)
+    print(f"{nama:9s} | langkah 50: {h[50]:.4f} | langkah 149: {h[-1]:.2e} | loss < 0,001 di langkah {sampai}")
+
+print("SGD lr 0,05 :", [f"{v:.0f}" for v in sgd(lr=0.05, steps=6)], "<- meledak")
+`} />
+
+### AdamW: weight decay yang benar
+
+Di Adam biasa, regularisasi L2 yang dimasukkan ke dalam loss ikut terbagi √v, sehingga efeknya tidak merata antar parameter. **AdamW** memisahkan weight decay dari perhitungan gradien: bobot langsung dikecilkan sedikit di setiap langkah. AdamW adalah standar untuk melatih Transformer dan LLM.
+
+### Learning rate schedule
+
+Learning rate jarang dibuat konstan selama training:
+
+- **Warmup:** mulai dari learning rate sangat kecil, lalu naik perlahan selama ratusan atau ribuan langkah pertama. Di awal training, estimasi v milik Adam belum stabil, sehingga langkah besar bisa merusak model.
+- **Cosine decay:** setelah warmup, learning rate turun mengikuti kurva kosinus sampai mendekati nol. Langkah besar di awal untuk menjelajah, langkah kecil di akhir untuk menyempurnakan.
+- **Reduce on plateau:** turunkan learning rate kalau loss validasi berhenti membaik.
+
+<ScheduleLab />
+
+Kombinasi warmup + cosine decay dengan AdamW adalah resep standar untuk melatih LLM.
+
+<Latihan>
+
+1. Kenapa SGD pada contoh di atas tidak bisa memakai learning rate 0,05?
+2. Sebuah parameter selalu mendapat gradien sangat kecil, misalnya karena fiturnya jarang muncul. Bagaimana Adam memperlakukannya dibandingkan SGD?
+3. Kenapa warmup penting justru untuk Adam?
+
+<Jawaban>
+
+1. Di arah y, update-nya y ← y − η × 100y = (1 − 100η)y. Dengan η = 0,05, faktornya 1 − 5 = −4, sehingga y memantul dengan jarak 4 kali lipat setiap langkah dan langsung meledak. Syarat stabilnya |1 − 100η| kurang dari 1, yaitu η di bawah 0,02. Baris terakhir output kode di atas menunjukkan ledakannya.
+2. SGD memberi langkah kecil sebanding gradiennya, sehingga parameter itu hampir tidak belajar. Adam membagi dengan √v yang juga kecil, sehingga langkahnya tetap berukuran wajar. Inilah alasan Adam bagus untuk data jarang seperti embedding kata.
+3. Di langkah-langkah awal, v dihitung dari sangat sedikit gradien, sehingga estimasinya belum akurat dan bisa sangat kecil. Akibatnya langkah Adam (m / √v) bisa terlalu besar. Warmup menahan learning rate tetap kecil sampai statistiknya stabil.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.optim} />
+
+</Section>
+
+<Section id="inisialisasi" kicker="Bagian 5" title="Inisialisasi, normalisasi, dan regularisasi" short="Inisialisasi & norm">
+
+<Intinya>Jaringan dalam hanya bisa dilatih kalau sinyal (aktivasi saat forward, gradien saat backward) tetap berukuran wajar di setiap layer. Inisialisasi yang tepat, normalisasi, dan residual connection menjaga sinyal itu. Dropout dan weight decay mencegah jaringan menghafal.</Intinya>
+
+### Inisialisasi: titik awal yang menentukan
+
+Kita lewatkan 1.000 data melalui 20 layer, masing-masing 512 neuron, dan mengukur standar deviasi aktivasinya.
+
+| Inisialisasi + aktivasi | Layer 1 | Layer 5 | Layer 10 | Layer 20 |
+| --- | --- | --- | --- | --- |
+| Normal(0; 0,01) + tanh | 0,216 | 0,00056 | 3,3 × 10⁻⁷ | **1,2 × 10⁻¹³** |
+| Normal(0; 1) + tanh | 0,982 | 0,982 | 0,982 | 0,982, tapi **90% neuron jenuh** |
+| **Xavier** + tanh | 0,628 | 0,322 | 0,229 | 0,164 |
+| Normal(0; 0,01) + ReLU | 0,132 | 0,00008 | 7,2 × 10⁻⁹ | **7,3 × 10⁻¹⁷** |
+| **He (Kaiming)** + ReLU | 0,825 | 0,764 | 0,765 | 0,730 |
+
+- **Bobot terlalu kecil:** sinyal menyusut di setiap layer sampai praktis nol. Gradiennya ikut lenyap.
+- **Bobot terlalu besar:** dengan tanh, 90% neuron jenuh di nilai ±1. Standar deviasinya terlihat “sehat”, padahal turunan tanh di sana hampir nol, sehingga tidak ada yang belajar.
+- **Xavier** (untuk tanh dan sigmoid) dan **He** (untuk ReLU) memilih skala bobot berdasarkan jumlah input setiap neuron, sehingga sinyal tetap stabil sampai layer ke-20.
+
+<InitLab />
+
+<CodeRunner title="eksperimen_inisialisasi.py" code={String.raw`
+import numpy as np
+
+rng = np.random.default_rng(0)
+n, d = 500, 256                                  # 500 sampel, 256 neuron per layer (teks: 1.000 dan 512)
+x = rng.normal(size=(n, d))
+
+def cek(nama, std_bobot, aktivasi):
+    h, hasil = x, []
+    for layer in range(1, 21):                   # 20 layer
+        W = rng.normal(0, std_bobot, size=(d, d))
+        h = aktivasi(h @ W)
+        if layer in (1, 5, 10, 20):
+            hasil.append(f"{h.std():.1e}")
+    jenuh = np.mean(np.abs(h) > 0.99) if aktivasi is np.tanh else 0
+    print(f"{nama:24s} | std layer 1, 5, 10, 20: {', '.join(hasil)} | jenuh {jenuh:.0%}")
+
+relu = lambda z: np.maximum(0, z)
+cek("Normal(0; 0,01) + tanh", 0.01, np.tanh)
+cek("Normal(0; 1) + tanh", 1.0, np.tanh)
+cek("Xavier + tanh", np.sqrt(2 / (d + d)), np.tanh)
+cek("Normal(0; 0,01) + ReLU", 0.01, relu)
+cek("He + ReLU", np.sqrt(2 / d), relu)
+`} />
+
+Kabar baiknya, `nn.Linear` dan `nn.Conv2d` di PyTorch sudah memakai inisialisasi yang masuk akal secara default.
+
+### Normalisasi: menstabilkan sinyal di tengah jalan
+
+| | BatchNorm | LayerNorm |
+| --- | --- | --- |
+| Dinormalisasi terhadap | Satu fitur, di seluruh sampel dalam batch | Semua fitur, di dalam satu sampel |
+| Bergantung pada ukuran batch | Ya, dan perilakunya berbeda saat training dan evaluasi | Tidak |
+| Dipakai di | CNN untuk gambar | Transformer dan LLM |
+
+Keduanya mengubah nilai menjadi rata-rata 0 dan standar deviasi 1, lalu memberi dua parameter yang bisa dipelajari (skala γ dan geser β), sehingga jaringan tetap bebas memilih skala yang paling cocok. Efeknya: training lebih stabil dan bisa memakai learning rate lebih besar.
+
+<NormLab />
+
+### Residual connection: jalan tol untuk gradien
+
+$$
+\mathbf{h}_{l+1} = \mathbf{h}_l + F(\mathbf{h}_l)
+$$
+
+Daripada mempelajari transformasi lengkap, setiap blok hanya mempelajari **perubahan** yang perlu ditambahkan ke input-nya. Turunan dari bagian “+ **h**ₗ” selalu 1, sehingga gradien bisa mengalir langsung dari layer terakhir ke layer pertama tanpa mengecil.
+
+<Analogi title="Analogi editor naskah">Daripada setiap editor menulis ulang seluruh naskah, setiap editor cukup menambahkan catatan revisi di atas naskah sebelumnya. Kalau satu editor tidak berguna, naskah tetap utuh. Residual connection membuat ResNet bisa sedalam 152 layer, dan menjadi bagian inti setiap blok Transformer.</Analogi>
+
+### Regularisasi untuk neural network
+
+- **Dropout:** selama training, sebagian neuron (misalnya 20%) dimatikan secara acak di setiap langkah. Jaringan dipaksa tidak bergantung pada satu neuron tertentu, mirip tim yang tetap bisa bekerja meskipun beberapa anggotanya bergantian absen. Saat evaluasi, dropout dimatikan.
+- **Weight decay:** regularisasi L2 dari Modul 3, diterapkan lewat AdamW.
+- **Early stopping:** hentikan training saat loss validasi mulai naik, lalu simpan bobot terbaik.
+- **Data augmentation:** untuk gambar, buat variasi data latih dengan memutar, memotong, atau mengubah kecerahan.
+
+<Latihan>
+
+1. Kenapa standar deviasi 0,982 pada baris “Normal(0; 1) + tanh” justru tanda masalah?
+2. Model Transformer dilatih dengan batch size 1 karena keterbatasan memori. Kenapa LayerNorm lebih cocok daripada BatchNorm di sini?
+3. Kenapa dropout harus dimatikan saat evaluasi?
+
+<Jawaban>
+
+1. Nilai tanh hanya bisa di antara −1 dan 1. Standar deviasi mendekati 1 berarti hampir semua nilai menempel di −1 atau +1, yaitu daerah jenuh. Di sana turunan tanh hampir nol, sehingga gradien tidak bisa mengalir.
+2. BatchNorm menghitung rata-rata dan variance di seluruh sampel dalam batch. Dengan batch berisi satu sampel, statistiknya tidak bermakna (di lab, semua nilainya menjadi 0). LayerNorm menghitung di dalam setiap sampel, jadi tidak terpengaruh ukuran batch.
+3. Saat evaluasi kita ingin prediksi yang stabil dan memakai seluruh kemampuan jaringan. Dengan dropout menyala, prediksi untuk input yang sama akan berubah-ubah secara acak. Di PyTorch, `model.eval()` mematikannya.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.init} />
+
+</Section>
+
+<Section id="cnn" kicker="Bagian 6" title="CNN dan sekilas RNN" short="CNN">
+
+<Intinya>CNN memakai filter kecil yang digeser ke seluruh gambar. Satu filter yang sama dipakai di semua posisi, sehingga jumlah parameternya jauh lebih sedikit daripada jaringan biasa, dan pola yang dipelajari bisa dikenali di mana pun letaknya.</Intinya>
+
+### Konvolusi: senter yang menyapu gambar
+
+Bayangkan menyapu gambar dengan senter kecil berukuran 3 × 3 piksel. Di setiap posisi, kamu menghitung seberapa cocok potongan gambar dengan pola yang dicari. Polanya disimpan dalam **filter** (atau kernel), dan “kecocokan” itu adalah dot product dari Modul 1.
+
+**Contoh manual: mendeteksi tepi vertikal.** Gambar 5 × 5 dengan sisi kiri gelap (0) dan sisi kanan terang (1). Filter 3 × 3 memberi bobot −1 di kolom kiri dan +1 di kolom kanan.
+
+| Gambar (setiap baris sama) | Filter (setiap baris sama) |
+| --- | --- |
+| 0 · 0 · 1 · 1 · 1 | −1 · 0 · +1 |
+
+Geser filter ke tiga posisi horizontal:
+
+- Posisi 1, kolom 1–3 (nilai 0, 0, 1): (−1 × 0 + 0 × 0 + 1 × 1) × 3 baris = **3**
+- Posisi 2, kolom 2–4 (nilai 0, 1, 1): (−1 × 0 + 0 × 1 + 1 × 1) × 3 = **3**
+- Posisi 3, kolom 3–5 (nilai 1, 1, 1): (−1 × 1 + 0 × 1 + 1 × 1) × 3 = **0**
+
+Hasilnya peta 3 × 3 yang setiap barisnya [3, 3, 0]. Nilai tinggi muncul tepat di tempat ada perubahan dari gelap ke terang, dan nol di daerah yang rata. Di CNN, nilai-nilai filter ini **tidak ditentukan manual**, melainkan dipelajari lewat backpropagation.
+
+<ConvLab />
+
+<CodeRunner title="konvolusi_manual.py" code={String.raw`
+import numpy as np
+
+gambar = np.array([[0, 0, 1, 1, 1]] * 5, dtype=float)   # kiri gelap, kanan terang
+filter_ = np.array([[-1, 0, 1]] * 3, dtype=float)      # detektor tepi vertikal
+
+def konvolusi(img, k):
+    kh, kw = k.shape
+    out = np.zeros((img.shape[0] - kh + 1, img.shape[1] - kw + 1))
+    for i in range(out.shape[0]):
+        for j in range(out.shape[1]):
+            out[i, j] = np.sum(img[i:i + kh, j:j + kw] * k)   # dot product potongan x filter
+    return out
+
+def max_pool(x, s=2):
+    h, w = x.shape[0] // s, x.shape[1] // s
+    return x[:h * s, :w * s].reshape(h, s, w, s).max(axis=(1, 3))
+
+peta = konvolusi(gambar, filter_)
+print("peta fitur:\n", peta)
+print("max pool 2x2 dari peta 4x4 contoh:\n", max_pool(np.arange(16).reshape(4, 4)))
+
+# jumlah parameter: dense vs konvolusi untuk gambar 28 x 28
+print("dense 784 -> 100         :", 784 * 100 + 100, "parameter")
+print("Conv2d(1, 32, kernel 3)  :", 3 * 3 * 1 * 32 + 32, "parameter")
+print("Conv2d(16, 32, kernel 3) :", 3 * 3 * 16 * 32 + 32, "parameter")
+`} />
+
+### Kenapa CNN efisien?
+
+Untuk gambar 28 × 28 piksel:
+
+- Layer dense ke 100 neuron: 784 × 100 + 100 = **78.500** parameter
+- Layer konvolusi dengan 32 filter 3 × 3: 3 × 3 × 32 + 32 = **320** parameter
+
+Dua sifat membuat ini mungkin. **Parameter sharing:** filter yang sama dipakai di semua posisi. **Local connectivity:** setiap output hanya melihat area kecil. Keduanya cocok dengan sifat gambar: tepi atau sudut terlihat sama, di pojok kiri atas maupun di tengah.
+
+### Membangun hierarki pola
+
+- **Pooling** (misalnya max pooling 2 × 2) mengambil nilai terbesar dari setiap area 2 × 2, sehingga ukuran peta menjadi seperempat dan model sedikit lebih tahan terhadap pergeseran.
+- Layer awal mendeteksi tepi dan warna, layer tengah menggabungkannya menjadi tekstur dan bagian (mata, roda), dan layer akhir mengenali objek utuh.
+
+Di dataset digits (gambar angka 8 × 8), CNN kecil dengan **6.090** parameter mencapai akurasi validasi 96,9%, lebih baik daripada MLP dengan **17.226** parameter yang mencapai 96,1%. Kodenya ada di Bagian 7.
+
+### Sekilas RNN, dan kenapa ia digantikan
+
+RNN memproses urutan (teks, sinyal) satu elemen per langkah, sambil membawa *hidden state* seperti catatan berjalan. LSTM dan GRU menambahkan “gerbang” untuk memutuskan apa yang diingat dan dilupakan.
+
+Dua kelemahan membuatnya digantikan Transformer:
+
+- **Berurutan:** langkah ke-100 harus menunggu langkah ke-99, jadi sulit diparalelkan di GPU
+- **Ingatan jarak jauh lemah:** informasi dari awal kalimat panjang harus melewati puluhan langkah dan memudar (vanishing gradient terhadap waktu)
+
+Transformer (Modul 5) membiarkan setiap token “melihat” semua token lain secara langsung lewat attention, dan semuanya dihitung paralel.
+
+<Latihan>
+
+1. Berapa parameter layer `nn.Conv2d(16, 32, kernel_size=3)`? <Cek ans={4640} tol={0.5} unit="parameter" />
+2. Gambar 8 × 8 dilewatkan ke dua kali `MaxPool2d(2)`. Berapa ukuran akhirnya?
+3. Kenapa CNN lebih efisien daripada MLP untuk gambar?
+
+<Jawaban>
+
+1. Setiap filter melihat 16 channel × 3 × 3 = 144 bobot, dan ada 32 filter: 144 × 32 = 4.608, ditambah 32 bias, total **4.640**.
+2. 8 × 8 → 4 × 4 → **2 × 2**.
+3. CNN memakai filter yang sama di semua posisi (parameter sharing) dan hanya melihat area lokal. Jumlah parameternya jauh lebih sedikit, dan pola yang dipelajari di satu tempat langsung berlaku di tempat lain. MLP harus mempelajari ulang pola yang sama untuk setiap posisi piksel.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.cnn} />
+
+</Section>
+
+<Section id="training-loop" kicker="Bagian 7" title="Training loop PyTorch dan cara men-debug" short="Training loop">
+
+<Intinya>Setiap training loop PyTorch punya empat langkah inti yang selalu sama: hapus gradien lama, forward, backward, update. Di sekelilingnya ada aturan penting: pindah mode training/evaluasi, matikan gradien saat evaluasi, dan selalu cek kewarasan sebelum melatih lama.</Intinya>
+
+### Komponen utama
+
+| Komponen | Fungsi |
+| --- | --- |
+| `Dataset` dan `DataLoader` | Menyediakan data per batch, mengacak urutan setiap epoch |
+| `nn.Module` | Mendefinisikan model: layer di `__init__`, alur data di `forward` |
+| Loss function | Misalnya `nn.CrossEntropyLoss` untuk klasifikasi (menerima logits) |
+| Optimizer | Misalnya `torch.optim.AdamW`, mengubah bobot berdasarkan `.grad` |
+
+### Kode lengkap: MLP dan CNN untuk digits
+
+Kode ini butuh PyTorch, jadi jalankan di komputermu (`pip install torch scikit-learn`).
+
+```python
+"""Training loop PyTorch standar: MLP dan CNN kecil untuk dataset digits (gambar 8x8 angka 0-9)."""
+import torch
+from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+from torch import nn
+from torch.utils.data import DataLoader, TensorDataset
+
+torch.manual_seed(0)
+device = "cuda" if torch.cuda.is_available() else "cpu"
+
+# ---------- data ----------
+X, y = load_digits(return_X_y=True)                       # 1.797 gambar, 64 piksel (0-16)
+X = torch.tensor(X / 16.0, dtype=torch.float32)           # skala ke 0-1
+y = torch.tensor(y)
+X_tr, X_va, y_tr, y_va = train_test_split(X, y, test_size=0.2, stratify=y, random_state=0)
+train_dl = DataLoader(TensorDataset(X_tr, y_tr), batch_size=64, shuffle=True)
+val_dl = DataLoader(TensorDataset(X_va, y_va), batch_size=256)
+
+
+# ---------- model ----------
+class MLP(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(64, 128), nn.ReLU(), nn.Dropout(0.2),
+            nn.Linear(128, 64), nn.ReLU(),
+            nn.Linear(64, 10),                            # 10 kelas, tanpa softmax (sudah di loss)
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.net(x)
+
+
+class SmallCNN(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.features = nn.Sequential(
+            nn.Conv2d(1, 16, kernel_size=3, padding=1), nn.ReLU(),   # 8x8 -> 8x8, 16 filter
+            nn.MaxPool2d(2),                                          # 8x8 -> 4x4
+            nn.Conv2d(16, 32, kernel_size=3, padding=1), nn.ReLU(),  # 4x4 -> 4x4, 32 filter
+            nn.MaxPool2d(2),                                          # 4x4 -> 2x2
+        )
+        self.head = nn.Linear(32 * 2 * 2, 10)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = x.view(-1, 1, 8, 8)                           # (batch, channel, tinggi, lebar)
+        return self.head(self.features(x).flatten(1))
+
+
+def evaluate(model: nn.Module) -> tuple[float, float]:
+    model.eval()                                          # matikan dropout
+    total_loss, benar = 0.0, 0
+    with torch.no_grad():                                 # tidak perlu gradien saat evaluasi
+        for xb, yb in val_dl:
+            xb, yb = xb.to(device), yb.to(device)
+            logits = model(xb)
+            total_loss += nn.functional.cross_entropy(logits, yb, reduction="sum").item()
+            benar += (logits.argmax(1) == yb).sum().item()
+    return total_loss / len(val_dl.dataset), benar / len(val_dl.dataset)
+
+
+def train(model: nn.Module, epochs: int = 30) -> None:
+    model.to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+    loss_fn = nn.CrossEntropyLoss()
+    n_param = sum(p.numel() for p in model.parameters())
+    print(f"\n{model.__class__.__name__}: {n_param:,} parameter | loss awal {evaluate(model)[0]:.3f}")
+    for epoch in range(1, epochs + 1):
+        model.train()                                     # aktifkan dropout
+        for xb, yb in train_dl:
+            xb, yb = xb.to(device), yb.to(device)
+            opt.zero_grad()                               # 1. hapus gradien lama
+            loss = loss_fn(model(xb), yb)                 # 2. forward + loss
+            loss.backward()                               # 3. backward
+            opt.step()                                    # 4. update bobot
+        if epoch % 10 == 0:
+            val_loss, val_acc = evaluate(model)
+            print(f"epoch {epoch:2d} | loss validasi {val_loss:.3f} | akurasi validasi {val_acc:.1%}")
+
+
+if __name__ == "__main__":
+    train(MLP())
+    train(SmallCNN())
+```
+
+```text
+MLP: 17,226 parameter | loss awal 2.311
+epoch 10 | loss validasi 0.222 | akurasi validasi 93.6%
+epoch 20 | loss validasi 0.141 | akurasi validasi 95.8%
+epoch 30 | loss validasi 0.131 | akurasi validasi 96.1%
+
+SmallCNN: 6,090 parameter | loss awal 2.306
+epoch 10 | loss validasi 0.275 | akurasi validasi 93.3%
+epoch 20 | loss validasi 0.133 | akurasi validasi 96.9%
+epoch 30 | loss validasi 0.105 | akurasi validasi 96.9%
+```
+
+### Empat langkah yang tidak boleh tertukar
+
+1. `opt.zero_grad()` karena gradien PyTorch **dijumlahkan** (ingat `+=` di Bagian 3)
+2. `loss = loss_fn(model(xb), yb)`
+3. `loss.backward()` untuk mengisi `.grad` di setiap parameter
+4. `opt.step()` untuk memperbarui bobot
+
+Ditambah dua pasang aturan: `model.train()` saat training dan `model.eval()` saat evaluasi (untuk dropout dan BatchNorm), serta `torch.no_grad()` saat evaluasi supaya hemat memori dan lebih cepat.
+
+### Checklist debugging sebelum training panjang
+
+- **Cek loss awal.** Untuk C kelas dengan prediksi acak, loss cross-entropy awal seharusnya sekitar ln(C). Untuk 10 kelas, ln(10) ≈ 2,303. Hasil di atas: 2,311 dan 2,306. Kalau loss awal jauh berbeda, ada yang salah dengan data, label, atau layer terakhir.
+- **Overfit satu batch.** Latih model pada satu batch kecil (misalnya 32 sampel) tanpa dropout. Model yang sehat bisa menghafalnya sampai loss hampir nol. Pada MLP di atas, loss turun dari 2,312 ke hampir 0 dalam 50 langkah. Kalau tidak bisa, ada bug di model, loss, atau optimizer.
+- **Cek shape di setiap layer** dengan `print(x.shape)` di `forward`, atau assert.
+- **Pantau norma gradien.** Gradien yang meledak (NaN, sangat besar) bisa ditahan dengan `torch.nn.utils.clip_grad_norm_`. Gradien yang nol di layer awal menandakan vanishing gradient.
+- **Bandingkan loss latih dan validasi** untuk mendeteksi overfit (Modul 3).
+
+Di lab ini, training loop yang sama polanya berjalan di browser. Nyalakan bug-bug klasik satu per satu, dan coba juga mode **Cek: overfit satu batch**.
+
+<TrainLoopLab />
+
+### Menyimpan dan memuat model
+
+```python
+torch.save(model.state_dict(), "model.pt")      # simpan bobot saja (dianjurkan)
+
+model = SmallCNN()
+model.load_state_dict(torch.load("model.pt"))
+model.eval()                                    # jangan lupa sebelum prediksi
+```
+
+<Latihan>
+
+1. Loss awal model klasifikasi 100 kelas kamu adalah 46,2. Apa yang kamu curigai?
+2. Kamu lupa memanggil `opt.zero_grad()`. Apa gejala yang kira-kira muncul?
+3. Akurasi validasi berubah-ubah setiap kali kamu menjalankan evaluasi pada data yang sama. Apa yang lupa dipanggil?
+
+<Jawaban>
+
+1. Seharusnya sekitar ln(100) ≈ 4,6. Loss 46,2 berarti model sangat yakin pada jawaban yang salah sejak awal. Biasanya penyebabnya input belum di-scaling (misalnya piksel 0–255) sehingga logits sangat besar, inisialisasi yang buruk, atau label yang tidak cocok dengan output.
+2. Gradien dari semua batch sebelumnya terus menumpuk, sehingga langkah update makin besar dan salah arah. Loss biasanya naik-turun liar atau meledak.
+3. `model.eval()`. Dropout masih aktif, sehingga setiap kali evaluasi ada neuron acak yang dimatikan.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.loop} />
+
+</Section>
+
+<Section id="proyek" kicker="Mini-project" title="MLP dengan autograd buatan sendiri" short="Mini-project">
+
+<Intinya>Kamu akan menyelesaikan autograd mini dari Bagian 3, membangun class `Neuron` dan `MLP` di atasnya, lalu melatihnya untuk memisahkan dua kelas berbentuk bulan sabit. Tidak ada PyTorch di model ini. PyTorch hanya dipakai untuk membuktikan bahwa gradienmu benar.</Intinya>
+
+### Rencana
+
+1. Lengkapi class `Value` dengan operasi +, ×, pangkat, tanh, dan ReLU
+2. Bangun `Neuron` (dot product + bias + tanh) dan `MLP` (tumpukan layer)
+3. Cek gradien terhadap PyTorch pada satu ekspresi
+4. Latih MLP 2–16–16–1 pada dataset `make_moons` dengan hinge loss dan regularisasi L2 kecil
+5. Pakai training loop yang sama polanya dengan PyTorch: zero_grad → forward → backward → step
+
+### Kode: `mini_autograd.py`
+
+```python
+"""Autograd mini: setiap angka mengingat dari mana ia berasal, lalu backward() menerapkan chain rule."""
+import math
+import random
+
+
+class Value:
+    def __init__(self, data: float, _children: tuple = (), _op: str = "") -> None:
+        self.data = data
+        self.grad = 0.0                    # dL/d(nilai ini), diisi saat backward
+        self._backward = lambda: None      # cara meneruskan gradien ke "orang tua"
+        self._prev = set(_children)
+        self._op = _op
+
+    # ---------- operasi dasar ----------
+    def __add__(self, other):
+        other = other if isinstance(other, Value) else Value(other)
+        out = Value(self.data + other.data, (self, other), "+")
+
+        def _backward():                   # d(a+b)/da = 1, d(a+b)/db = 1
+            self.grad += out.grad
+            other.grad += out.grad
+        out._backward = _backward
+        return out
+
+    def __mul__(self, other):
+        other = other if isinstance(other, Value) else Value(other)
+        out = Value(self.data * other.data, (self, other), "*")
+
+        def _backward():                   # d(a*b)/da = b, d(a*b)/db = a
+            self.grad += other.data * out.grad
+            other.grad += self.data * out.grad
+        out._backward = _backward
+        return out
+
+    def __pow__(self, k: float):
+        out = Value(self.data ** k, (self,), f"**{k}")
+
+        def _backward():                   # d(a^k)/da = k * a^(k-1)
+            self.grad += k * self.data ** (k - 1) * out.grad
+        out._backward = _backward
+        return out
+
+    def tanh(self):
+        t = math.tanh(self.data)
+        out = Value(t, (self,), "tanh")
+
+        def _backward():                   # d tanh(a)/da = 1 - tanh(a)^2
+            self.grad += (1 - t ** 2) * out.grad
+        out._backward = _backward
+        return out
+
+    def relu(self):
+        out = Value(max(0.0, self.data), (self,), "relu")
+
+        def _backward():                   # 1 kalau a > 0, selain itu 0
+            self.grad += (self.data > 0) * out.grad
+        out._backward = _backward
+        return out
+
+    # ---------- turunan otomatis ----------
+    def backward(self) -> None:
+        urutan, dikunjungi = [], set()
+
+        def bangun(v):                     # urutan topologis: anak sebelum orang tua
+            if v not in dikunjungi:
+                dikunjungi.add(v)
+                for anak in v._prev:
+                    bangun(anak)
+                urutan.append(v)
+        bangun(self)
+
+        self.grad = 1.0                    # dL/dL = 1
+        for v in reversed(urutan):         # dari loss mundur ke input
+            v._backward()
+
+    # ---------- kenyamanan ----------
+    def __neg__(self): return self * -1
+    def __sub__(self, other): return self + (-other)
+    def __radd__(self, other): return self + other
+    def __rmul__(self, other): return self * other
+    def __repr__(self): return f"Value(data={self.data:.4f}, grad={self.grad:.4f})"
+
+
+class Neuron:
+    def __init__(self, n_in: int, aktivasi: bool = True) -> None:
+        self.w = [Value(random.uniform(-1, 1)) for _ in range(n_in)]
+        self.b = Value(0.0)
+        self.aktivasi = aktivasi
+
+    def __call__(self, x):
+        z = sum((wi * xi for wi, xi in zip(self.w, x)), self.b)
+        return z.tanh() if self.aktivasi else z
+
+    def parameters(self):
+        return self.w + [self.b]
+
+
+class MLP:
+    def __init__(self, ukuran: list[int]) -> None:
+        self.layers = []
+        for i in range(len(ukuran) - 1):
+            terakhir = i == len(ukuran) - 2
+            self.layers.append([Neuron(ukuran[i], aktivasi=not terakhir) for _ in range(ukuran[i + 1])])
+
+    def __call__(self, x):
+        for layer in self.layers:
+            x = [n(x) for n in layer]
+        return x[0] if len(x) == 1 else x
+
+    def parameters(self):
+        return [p for layer in self.layers for n in layer for p in n.parameters()]
+```
+
+### Kode: `train_moons.py`
+
+```python
+"""Latih MLP buatan sendiri pada dataset 'moons', lalu cek gradiennya terhadap PyTorch."""
+import random
+
+import numpy as np
+import torch
+from sklearn.datasets import make_moons
+
+from mini_autograd import MLP, Value
+
+# ---------- 1. cek kebenaran: bandingkan gradien dengan PyTorch ----------
+a, b = Value(2.0), Value(-3.0)
+L = ((a * b + a ** 2).tanh() * b + a).relu()
+L.backward()
+
+ta = torch.tensor(2.0, requires_grad=True)
+tb = torch.tensor(-3.0, requires_grad=True)
+tL = torch.relu(torch.tanh(ta * tb + ta ** 2) * tb + ta)
+tL.backward()
+print(f"buatan sendiri : L={L.data:.4f}  dL/da={a.grad:.4f}  dL/db={b.grad:.4f}")
+print(f"PyTorch        : L={tL.item():.4f}  dL/da={ta.grad.item():.4f}  dL/db={tb.grad.item():.4f}")
+
+# ---------- 2. latih MLP 2-16-16-1 ----------
+random.seed(0)
+X, y = make_moons(n_samples=100, noise=0.1, random_state=0)
+y = y * 2 - 1                                   # label -1 atau +1
+model = MLP([2, 16, 16, 1])
+print(f"\nJumlah parameter: {len(model.parameters())}")
+
+for step in range(60):
+    skor = [model([Value(xi) for xi in x]) for x in X]
+    # hinge loss: hukum prediksi yang salah sisi atau kurang yakin
+    data_loss = sum(((1 + -yi * s).relu() for yi, s in zip(y, skor)), Value(0.0)) * (1 / len(y))
+    reg = sum((p * p for p in model.parameters()), Value(0.0)) * 1e-4   # L2 kecil
+    loss = data_loss + reg
+    akurasi = np.mean([(s.data > 0) == (yi > 0) for yi, s in zip(y, skor)])
+
+    for p in model.parameters():                # zero_grad
+        p.grad = 0.0
+    loss.backward()                             # backward
+    lr = 1.0 - 0.9 * step / 60                  # learning rate turun perlahan
+    for p in model.parameters():                # step
+        p.data -= lr * p.grad
+
+    if step % 10 == 0 or step == 59:
+        print(f"step {step:2d} | loss {loss.data:.4f} | akurasi {akurasi:.0%}")
+```
+
+### Output
+
+```text
+buatan sendiri : L=4.8921  dL/da=0.7880  dL/db=-1.3879
+PyTorch        : L=4.8921  dL/da=0.7880  dL/db=-1.3879
+
+Jumlah parameter: 337
+step  0 | loss 0.8763 | akurasi 65%
+step 10 | loss 0.1611 | akurasi 93%
+step 20 | loss 0.0389 | akurasi 100%
+step 30 | loss 0.0279 | akurasi 100%
+step 40 | loss 0.0243 | akurasi 100%
+step 50 | loss 0.0209 | akurasi 100%
+step 59 | loss 0.0200 | akurasi 100%
+```
+
+### Coba di browser
+
+Versi ini memakai Python murni dan numpy saja: tanpa PyTorch (angka pembandingnya ditulis di komentar), data bulan sabit dibuat dengan numpy, dan jaringannya lebih kecil (2–12–12–1, 60 sampel, 50 langkah) supaya selesai dalam belasan sampai puluhan detik.
+
+<CodeRunner title="autograd_mini_browser.py" code={String.raw`
+import math
+import random
+import numpy as np
+
+
+class Value:
+    def __init__(self, data, _children=(), _op=""):
+        self.data = data
+        self.grad = 0.0
+        self._backward = lambda: None
+        self._prev = set(_children)
+        self._op = _op
+
+    def __add__(self, other):
+        other = other if isinstance(other, Value) else Value(other)
+        out = Value(self.data + other.data, (self, other), "+")
+        def _backward():
+            self.grad += out.grad
+            other.grad += out.grad
+        out._backward = _backward
+        return out
+
+    def __mul__(self, other):
+        other = other if isinstance(other, Value) else Value(other)
+        out = Value(self.data * other.data, (self, other), "*")
+        def _backward():
+            self.grad += other.data * out.grad
+            other.grad += self.data * out.grad
+        out._backward = _backward
+        return out
+
+    def __pow__(self, k):
+        out = Value(self.data ** k, (self,), f"**{k}")
+        def _backward():
+            self.grad += k * self.data ** (k - 1) * out.grad
+        out._backward = _backward
+        return out
+
+    def tanh(self):
+        t = math.tanh(self.data)
+        out = Value(t, (self,), "tanh")
+        def _backward():
+            self.grad += (1 - t ** 2) * out.grad
+        out._backward = _backward
+        return out
+
+    def relu(self):
+        out = Value(max(0.0, self.data), (self,), "relu")
+        def _backward():
+            self.grad += (self.data > 0) * out.grad
+        out._backward = _backward
+        return out
+
+    def backward(self):
+        urutan, dikunjungi = [], set()
+        def bangun(v):
+            if v not in dikunjungi:
+                dikunjungi.add(v)
+                for anak in v._prev:
+                    bangun(anak)
+                urutan.append(v)
+        bangun(self)
+        self.grad = 1.0
+        for v in reversed(urutan):
+            v._backward()
+
+    def __neg__(self): return self * -1
+    def __sub__(self, other): return self + (-other)
+    def __radd__(self, other): return self + other
+    def __rmul__(self, other): return self * other
+
+
+class Neuron:
+    def __init__(self, n_in, aktivasi=True):
+        self.w = [Value(random.uniform(-1, 1)) for _ in range(n_in)]
+        self.b = Value(0.0)
+        self.aktivasi = aktivasi
+    def __call__(self, x):
+        z = sum((wi * xi for wi, xi in zip(self.w, x)), self.b)
+        return z.tanh() if self.aktivasi else z
+    def parameters(self):
+        return self.w + [self.b]
+
+
+class MLP:
+    def __init__(self, ukuran):
+        self.layers = [[Neuron(ukuran[i], aktivasi=i < len(ukuran) - 2) for _ in range(ukuran[i + 1])]
+                       for i in range(len(ukuran) - 1)]
+    def __call__(self, x):
+        for layer in self.layers:
+            x = [n(x) for n in layer]
+        return x[0] if len(x) == 1 else x
+    def parameters(self):
+        return [p for layer in self.layers for n in layer for p in n.parameters()]
+
+
+# ---------- 1. cek gradien (nilai PyTorch: L=4.8921, dL/da=0.7880, dL/db=-1.3879) ----------
+a, b = Value(2.0), Value(-3.0)
+L = ((a * b + a ** 2).tanh() * b + a).relu()
+L.backward()
+print(f"buatan sendiri : L={L.data:.4f}  dL/da={a.grad:.4f}  dL/db={b.grad:.4f}")
+
+# ---------- 2. latih MLP kecil pada data bulan sabit (dibuat dengan numpy) ----------
+rng = np.random.default_rng(0)
+t = rng.uniform(0, np.pi, 60)
+c = np.arange(60) % 2
+X = np.c_[np.where(c, 1 - np.cos(t), np.cos(t)), np.where(c, 0.5 - np.sin(t), np.sin(t))] + rng.normal(0, 0.1, (60, 2))
+y = c * 2 - 1                                   # label -1 atau +1
+
+random.seed(0)
+model = MLP([2, 12, 12, 1])
+print(f"Jumlah parameter: {len(model.parameters())}")
+for step in range(50):
+    skor = [model([Value(float(v)) for v in x]) for x in X]
+    loss = sum(((1 + -int(yi) * s).relu() for yi, s in zip(y, skor)), Value(0.0)) * (1 / len(y))
+    akurasi = np.mean([(s.data > 0) == (yi > 0) for yi, s in zip(y, skor)])
+    for p in model.parameters():                # zero_grad
+        p.grad = 0.0
+    loss.backward()                             # backward
+    for p in model.parameters():                # step (SGD)
+        p.data -= (1.0 - 0.9 * step / 50) * p.grad
+    if step % 10 == 0 or step == 49:
+        print(f"step {step:2d} | loss {loss.data:.4f} | akurasi {akurasi:.0%}")
+`} />
+
+### Cara membaca hasilnya
+
+- **Gradienmu benar.** Nilai dan kedua turunannya sama persis dengan PyTorch, padahal ekspresinya melibatkan perkalian, pangkat, tanh, dan ReLU sekaligus.
+- **Jaringannya benar-benar belajar.** Dari akurasi 65% (hampir menebak) menjadi 100% dalam 20 langkah. Dataset bulan sabit tidak bisa dipisahkan oleh garis lurus, jadi ini bukti nyata manfaat hidden layer dan non-linearitas (Bagian 1).
+- **Jumlah parameter 337** berasal dari (2 × 16 + 16) + (16 × 16 + 16) + (16 × 1 + 1) = 48 + 272 + 17.
+- **Loop-nya sama dengan PyTorch.** `p.grad = 0.0` adalah `zero_grad`, `loss.backward()` adalah backward, dan `p.data -= lr * p.grad` adalah `opt.step()` untuk SGD. Learning rate yang turun perlahan adalah learning rate schedule sederhana (Bagian 4).
+- **Lambat itu wajar.** Training ini butuh sekitar 40 detik karena setiap angka adalah objek Python. PyTorch mengerjakan hal yang sama dengan tensor dalam hitungan milidetik.
+
+<Latihan title="Tantangan (pilih minimal dua)">
+
+1. Tambahkan operasi `exp` dan `log`, lalu ganti hinge loss dengan binary cross-entropy.
+2. Ganti `tanh` di hidden layer dengan `relu`. Bandingkan kecepatan belajarnya, dan hitung berapa neuron yang “mati”.
+3. Implementasikan Momentum di loop training, lalu bandingkan jumlah langkah sampai akurasi 100%.
+4. Tulis ulang model yang sama dengan PyTorch (`nn.Sequential`), lalu bandingkan waktunya.
+5. Gambar batas keputusan model di atas scatter plot data moons dengan matplotlib.
+
+Simpan di GitHub bersama mini-project Modul 1–3. Empat repository ini membentuk cerita yang kuat: dari gradient descent manual sampai autograd buatan sendiri.
+
+</Latihan>
+
+</Section>
+
+<Section id="ringkasan" kicker="Penutup" title="Ringkasan, kesalahan umum, dan cek pemahaman" short="Ringkasan">
+
+<Intinya>Neural network adalah tumpukan perkalian matriks dan fungsi non-linear yang dilatih dengan backpropagation, yaitu chain rule yang diterapkan otomatis oleh autograd. Supaya jaringan dalam bisa dilatih, kita butuh aktivasi yang tidak jenuh, inisialisasi yang tepat, normalisasi, residual connection, dan optimizer adaptif seperti AdamW.</Intinya>
+
+### Satu tabel untuk diingat
+
+| Konsep | Satu kalimat | Akan muncul lagi di |
+| --- | --- | --- |
+| Neuron dan layer | Dot product + bias + aktivasi; satu layer = satu perkalian matriks | Feed-forward block di Transformer (Modul 5) |
+| Non-linearitas | Tanpa aktivasi, 100 layer setara 1 layer linear | GELU di GPT dan BERT |
+| Backpropagation | Gradien dari atas × turunan lokal, mundur per layer | Training semua model |
+| Softmax + cross-entropy | Gradien terhadap logits = p − y | Next-token prediction LLM (Modul 5) |
+| Autograd | Graph komputasi + chain rule dalam urutan topologis | Semua kode PyTorch |
+| Adam / AdamW | Momentum + learning rate adaptif per parameter | Fine-tuning LLM (Modul 8) |
+| Warmup + cosine decay | Mulai pelan, cepat di tengah, halus di akhir | Resep training LLM |
+| Inisialisasi Xavier/He | Jaga skala sinyal antar layer | Bawaan PyTorch |
+| LayerNorm + residual | Stabilkan sinyal, beri jalan tol untuk gradien | Setiap blok Transformer (Modul 5) |
+| Dropout, weight decay | Regularisasi untuk neural network | Training dan fine-tuning |
+| CNN | Filter kecil yang dibagi di semua posisi | Computer vision, Vision Transformer |
+
+### Kesalahan umum
+
+- **Memasang softmax sebelum `nn.CrossEntropyLoss`.** Loss ini sudah menghitung softmax di dalamnya. Berikan logits mentah.
+- **Lupa `zero_grad()`.** Gradien menumpuk dan training kacau.
+- **Lupa `model.eval()` dan `torch.no_grad()` saat evaluasi.** Hasilnya acak dan boros memori.
+- **Learning rate terlalu besar.** Gejalanya loss meledak atau NaN, atau banyak neuron ReLU mati.
+- **Langsung melatih berjam-jam tanpa cek kewarasan.** Cek loss awal ≈ ln(C) dan pastikan model bisa overfit satu batch dulu.
+- **Input tidak di-scaling.** Piksel 0–255 membuat logits awal sangat besar dan training tidak stabil.
+
+### Cek pemahaman (gaya pertanyaan interview)
+
+<Latihan title="Pertanyaan">
+
+1. Jelaskan backpropagation tanpa memakai rumus.
+2. Apa itu vanishing gradient, dan sebutkan tiga cara mengatasinya.
+3. Apa beda Adam dan SGD with momentum?
+4. Kenapa Transformer memakai LayerNorm, bukan BatchNorm?
+5. Training loss kamu turun, tapi validation loss naik sejak epoch 5. Apa yang kamu lakukan?
+
+<Jawaban>
+
+1. Setelah model membuat prediksi dan menghitung error, kita ingin tahu seberapa besar setiap bobot ikut menyebabkan error itu. Kita mulai dari error di ujung, lalu bergerak mundur layer demi layer. Setiap layer menerima “porsi kesalahan” dari layer setelahnya, mengalikannya dengan seberapa sensitif outputnya terhadap input dan bobotnya sendiri, lalu meneruskan sisanya ke layer sebelumnya.
+2. Gradien mengecil secara eksponensial saat dikalikan turunan-turunan kecil di banyak layer, sehingga layer awal hampir tidak belajar. Cara mengatasinya: aktivasi ReLU atau GELU, inisialisasi Xavier atau He, normalisasi (BatchNorm atau LayerNorm), dan residual connection.
+3. Momentum hanya mengumpulkan rata-rata arah gradien dengan satu learning rate untuk semua parameter. Adam menambahkan rata-rata kuadrat gradien per parameter dan membagi langkah dengannya, sehingga setiap parameter punya learning rate efektif sendiri. Adam juga punya koreksi bias untuk langkah-langkah awal.
+4. LayerNorm menormalisasi di dalam setiap sampel, sehingga tidak bergantung pada ukuran batch, berperilaku sama saat training dan inferensi, dan cocok untuk urutan yang panjangnya berbeda-beda. BatchNorm bergantung pada statistik batch, sehingga bermasalah dengan batch kecil dan saat generasi token satu per satu.
+5. Itu overfit. Pakai early stopping dan simpan model dari epoch terbaik, tambahkan regularisasi (dropout, weight decay), tambah data atau augmentasi, atau kecilkan model. Cek juga kemungkinan data leakage atau perbedaan distribusi antara data latih dan validasi.
+
+</Jawaban>
+</Latihan>
+
+<Quiz items={QUIZ.akhir} />
+
+### Sebelum lanjut ke Modul 5
+
+<Checklist items={[
+  'Aku bisa menjelaskan kenapa non-linearitas wajib ada',
+  'Aku bisa menghitung forward dan backward untuk jaringan 2–2–1 dengan tangan',
+  'Aku tahu kenapa gradien softmax + cross-entropy adalah p − y',
+  'Autograd mini-ku menghasilkan gradien yang sama dengan PyTorch',
+  'Aku bisa menjelaskan Momentum, Adam, AdamW, warmup, dan cosine decay',
+  'Aku tahu fungsi inisialisasi, LayerNorm, residual connection, dan dropout',
+  'Aku bisa menulis training loop PyTorch lengkap dan menjalankan checklist debugging',
+]} />
+
+**Selanjutnya, Modul 5 — NLP & Transformer:** tokenisasi, embedding, mekanisme attention dengan analogi perpustakaan, blok Transformer lengkap, dan membangun mini-GPT tingkat karakter dari nol.
+
+</Section>

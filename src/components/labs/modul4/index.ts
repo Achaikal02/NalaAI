@@ -1,0 +1,6 @@
+export { ActivationLab, BoundaryLab, SoftmaxLab } from './neuron'
+export { BackpropLab, GraphLab } from './backprop'
+export { OptimizerLab, ScheduleLab } from './optim'
+export { InitLab, NormLab } from './init'
+export { ConvLab } from './cnn'
+export { TrainLoopLab } from './loop'

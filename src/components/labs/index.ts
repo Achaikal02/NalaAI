@@ -1,0 +1,7 @@
+export { VectorLab, RatingLab } from './vektor'
+export { HouseLab, ShapeLab, TransformLab } from './matriks'
+export { DerivativeLab, BackpropLab } from './turunan'
+export { GradientDescentLab, LearningRateChart, VariantsLab } from './gd'
+export { OptimizerLab, HeroSurface } from './surface'
+export { VarianceLab, NormalLab, BayesLab, MleLab, CrossEntropyLab } from './prob'
+export { LinRegLab } from './proyek'
