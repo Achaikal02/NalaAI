@@ -1,10 +1,8 @@
 import { Link } from 'react-router-dom'
 import { LAYERS, MODULES, layerDesc, localize } from '../data/modules'
 import { modulePath, useLang, useT } from '../lib/i18n'
-import { HeroSurface } from '../components/labs/surface'
+import { HeroJourney, LAYER_COL } from '../components/home/HeroJourney'
 import { NalaLogo } from '../components/brand/NalaLogo'
-
-const LAYER_COL: Record<string, string> = { Fondasi: '#7aa2ff', Model: '#b49cff', Aplikasi: '#47d7c3', Produksi: '#ffcf6b' }
 
 export default function Home({ onSearch }: { onSearch: () => void }) {
   const lang = useLang(), t = useT()
@@ -32,9 +30,8 @@ export default function Home({ onSearch }: { onSearch: () => void }) {
               ))}
             </dl>
           </div>
-          <div className="relative -mx-[max(4vw,16px)] h-[340px] md:mx-0 md:h-[560px]">
-            <HeroSurface className="absolute inset-0" />
-            <p className="pointer-events-none absolute bottom-3 right-4 max-w-[250px] text-right text-xs text-mute">{t('Bola menuruni permukaan loss dengan gradient descent dan momentum. Seret untuk memutar.', 'A ball rolling down a loss surface with gradient descent and momentum. Drag to rotate.')}</p>
+          <div className="relative pb-2 md:h-[600px] md:pb-0">
+            <HeroJourney className="md:absolute md:inset-0" />
           </div>
         </div>
       </section>
